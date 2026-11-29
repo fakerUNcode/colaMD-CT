@@ -13,7 +13,14 @@ import { applyTheme, loadSavedTheme } from './themes/theme-manager'
 import { setUiLanguage, isChinese, type UiLanguage } from './ui-language'
 import { applyEditorFont, clearEditorFont, hasAnyEditorFontPref, loadSavedEditorFont, resetEditorFontSize, showFontSettingsModal, stepEditorFontSize } from './editor/font-settings'
 import { initCommandKeymap, applyKeybindings } from './editor/keymap-config'
-import { setImageDocPathProvider } from './editor/image-input'
+import {
+  setImageDocPathProvider,
+  setImagePlaceholderHandler,
+  replacePlaceholderInEditorView,
+  handleTextareaImagePaste,
+  handleTextareaImageDrop,
+  insertPickedImagesInTextarea,
+} from './editor/image-input'
 import { loadTableWidthsFor, runTableMenuAction, setRememberTableWidths, type TableAction } from './editor/table-ops'
 import { applyImageMenuAction } from './editor/image-info'
 import { primeDialect, setDialectEffect } from './editor/live-preview'
@@ -2072,7 +2079,20 @@ async function init(): Promise<void> {
     if (delta === 0) resetEditorFontSize()
     else stepEditorFontSize(delta)
   })
-  api.onFormatCommand((id) => runFormatCommand(id as FormatCommandId))
+  api.onFormatCommand((id) => {
+    if (id === 'image' && sourceModeActive) {
+      void api.pickImageFiles().then((picked) => {
+        if (!picked || picked.length === 0) return
+        insertPickedImagesInTextarea(sourceEl(), picked, () => {
+          setDirty()
+          updateWordCount()
+          scheduleOutlineUpdate()
+        })
+      })
+      return
+    }
+    runFormatCommand(id as FormatCommandId)
+  })
   // 编辑模块的撤销/重做（editor:undo / editor:redo）：走 CodeMirror 的命令，与键盘
   // （Ctrl+Z / Ctrl+Y）同一份历史；源码模式下退回 textarea 的原生撤销。
   const runEditorHistory = (kind: 'undo' | 'redo'): void => {
@@ -2089,6 +2109,90 @@ async function init(): Promise<void> {
   api.onRedo(() => runEditorHistory('redo'))
   // --- ColaMD CT：快捷键 / 偏好设置 / 表格菜单 / 图片文档路径 / 方言 ---
   setImageDocPathProvider(() => currentFilePath)
+  setImagePlaceholderHandler((placeholder, replacement) => {
+    const replaceInText = (text: string): string | null => {
+      const at = text.indexOf(placeholder)
+      if (at < 0) return null
+      const removeEnd = replacement === '' && text[at + placeholder.length] === ' '
+        ? at + placeholder.length + 1
+        : at + placeholder.length
+      return text.slice(0, at) + replacement + text.slice(removeEnd)
+    }
+
+    if (sourceModeActive) {
+      const ta = sourceEl()
+      const at = ta.value.indexOf(placeholder)
+      if (at >= 0) {
+        const removeEnd = replacement === '' && ta.value[at + placeholder.length] === ' '
+          ? at + placeholder.length + 1
+          : at + placeholder.length
+        const oldStart = ta.selectionStart ?? 0
+        const oldEnd = ta.selectionEnd ?? oldStart
+        const delta = replacement.length - (removeEnd - at)
+        const scrollTop = ta.scrollTop
+        ta.value = ta.value.slice(0, at) + replacement + ta.value.slice(removeEnd)
+        if (oldStart >= at && oldEnd <= removeEnd) {
+          ta.selectionStart = ta.selectionEnd = at + replacement.length
+        } else {
+          ta.selectionStart = oldStart > removeEnd ? oldStart + delta : oldStart
+          ta.selectionEnd = oldEnd > removeEnd ? oldEnd + delta : oldEnd
+        }
+        ta.scrollTop = scrollTop
+        setDirty()
+        updateWordCount()
+        scheduleOutlineUpdate()
+        return true
+      }
+    }
+
+    const activeView = getEditorView()
+    if (!sourceModeActive && activeView && replacePlaceholderInEditorView(activeView, placeholder, replacement)) {
+      return true
+    }
+
+    // 上传期间用户切到了别的标签页：去后台标签页的状态或文本里把占位符换掉
+    for (const tab of tabs) {
+      if (tab.id === activeTabId) continue
+      if (tab.sourceMode) {
+        const nextText = replaceInText(tab.sourceText)
+        if (nextText !== null) {
+          tab.sourceText = nextText
+          tab.content = tab.frontmatter + (tab.lineEnding === '\r\n' ? nextText.replace(/\r?\n/g, '\r\n') : nextText)
+          tab.dirty = true
+          renderTabBar()
+          return true
+        }
+      }
+      if (tab.editorState) {
+        const full = tab.editorState.doc.toString()
+        const at = full.indexOf(placeholder)
+        if (at >= 0) {
+          const removeEnd = replacement === '' && full[at + placeholder.length] === ' '
+            ? at + placeholder.length + 1
+            : at + placeholder.length
+          const sel = tab.editorState.selection.main
+          const cursorInside = sel.from >= at && sel.to <= removeEnd
+          tab.editorState = tab.editorState.update({
+            changes: { from: at, to: removeEnd, insert: replacement },
+            ...(cursorInside ? { selection: { anchor: at + replacement.length } } : {}),
+          }).state
+          const body = tab.editorState.doc.toString()
+          tab.content = tab.frontmatter + (tab.lineEnding === '\r\n' ? body.replace(/\r?\n/g, '\r\n') : body)
+          tab.dirty = true
+          renderTabBar()
+          return true
+        }
+      }
+      const nextContent = replaceInText(tab.content)
+      if (nextContent !== null) {
+        tab.content = nextContent
+        tab.dirty = true
+        renderTabBar()
+        return true
+      }
+    }
+    return false
+  })
   void initCommandKeymap()
   api.onOpenPreferences(() => showPreferences())
   /** 方言与表格设置落到编辑器（启动一次 + settings:changed 热切换共用）。 */
@@ -2196,10 +2300,17 @@ async function init(): Promise<void> {
   sourceToggleBtnEl().addEventListener('click', toggleSourceMode)
   api.onToggleSourceMode(() => toggleSourceMode())
   // Source-mode edits update the word count and mark the doc dirty in real time
-  sourceEl().addEventListener('input', () => {
+  const onSourceMutate = (): void => {
     setDirty()
     updateWordCount()
     scheduleOutlineUpdate()
+  }
+  sourceEl().addEventListener('input', onSourceMutate)
+  sourceEl().addEventListener('paste', (e) => {
+    handleTextareaImagePaste(e, sourceEl(), onSourceMutate)
+  })
+  sourceEl().addEventListener('drop', (e) => {
+    handleTextareaImageDrop(e, sourceEl(), onSourceMutate)
   })
   // The outline tracks scrolling in both modes so it doubles as a progress
   // view (#64); rAF keeps the rect reads to one batch per frame. `scrollend`
@@ -2382,7 +2493,8 @@ async function init(): Promise<void> {
     '2.7.25': { zh: '菜单里能检查更新了，启动行为可选', en: 'in-app updates + startup modes' },
     '2.7.26': { zh: '支持滑块调节字体大小与粗细', en: 'font size & weight sliders' },
     '2.7.27': { zh: '优化羊皮纸主题中英与代码字体', en: 'improved Sepia theme fonts' },
-    '2.7.28': { zh: '内置霞鹜文楷等开源字体，羊皮纸界面同步', en: 'bundled LXGW WenKai/Literata/JetBrains Mono fonts' }
+    '2.7.28': { zh: '内置霞鹜文楷等开源字体，羊皮纸界面同步', en: 'bundled LXGW WenKai/Literata/JetBrains Mono fonts' },
+    '2.7.29': { zh: '修复图片上传链接写回与图片、SVG、Mermaid 渲染', en: 'fixed image upload link insertion & image/SVG/Mermaid rendering' }
   }
   let updateDownloaded = false
   function showUpdateBanner(version: string): void {

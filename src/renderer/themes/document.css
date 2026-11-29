@@ -134,7 +134,8 @@
   text-align: left;
 }
 
-.colamd-document img {
+.colamd-document img,
+.colamd-document svg {
   max-width: 100%;
   height: auto;
 }

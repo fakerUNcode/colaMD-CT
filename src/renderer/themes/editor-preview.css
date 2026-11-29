@@ -486,6 +486,12 @@
   white-space: normal;
 }
 
+.cm-content .cm-md-html img,
+.cm-content .cm-md-html svg {
+  max-width: 100%;
+  height: auto;
+}
+
 /* ======= 图片 ======= */
 
 /*
@@ -509,6 +515,16 @@
   font-family: var(--font-mono);
   font-size: 0.92em;
   color: var(--text-muted);
+}
+
+.cm-content .cm-md-image-uploading {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  font-style: italic;
+  color: var(--text-muted);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--code-bg);
 }
 
 /* ======= 任务列表 ======= */

@@ -11,12 +11,14 @@
 
 import type { EditorView } from '@codemirror/view'
 import { isChinese } from '../ui-language'
+import { decodeHtmlEntities, imgAttr, parseMarkdownImage } from '../../shared/image-syntax'
 
 interface ImageFileInput {
   name: string
   mime: string
   bytes: ArrayBuffer
   sourcePath?: string | null
+  docPath?: string | null
 }
 
 export interface PickedImage {
@@ -28,10 +30,18 @@ export interface PickedImage {
 
 type IngestBehavior = 'upload' | 'copy' | 'reference'
 
+export type ImagePlaceholderHandler = (placeholder: string, replacement: string) => boolean
+
 /** 文档路径由外壳注册进来（外壳才知道当前标签页指向哪个文件）。 */
 let docPathProvider: () => string | null = () => null
 export function setImageDocPathProvider(provider: () => string | null): void {
   docPathProvider = provider
+}
+
+/** 占位符替换路由：外壳接管源码模式与后台标签页的替换。 */
+let placeholderHandler: ImagePlaceholderHandler | null = null
+export function setImagePlaceholderHandler(handler: ImagePlaceholderHandler | null): void {
+  placeholderHandler = handler
 }
 
 /** 完成替换时要用到「当前」view；由 core.ts 在建 view 时登记。 */
@@ -51,23 +61,65 @@ function placeholderSrc(): string {
   return `colamd-ct:uploading-${++tokenCounter}`
 }
 
+/**
+ * 规范化写进 `![alt](...)` 的图片目标地址：
+ * 剥离可能夹带的 Markdown/HTML 包装，并转义裸空格和圆括号以免截断 Markdown 语法。
+ */
+export function formatMarkdownImageDest(src: string): string {
+  let value = src.trim().replace(/^<|>$/g, '')
+  const md = parseMarkdownImage(value)
+  if (md) {
+    value = md.src
+  } else if (/^<\s*img\b/i.test(value)) {
+    value = imgAttr(value, 'src') ?? ''
+  }
+  value = value.trim()
+  if (/^https?:\/\//i.test(value)) {
+    return value.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29')
+  }
+  if (/^data:/i.test(value)) {
+    return value.replace(/\s+/g, '')
+  }
+  const posix = value.replaceAll('\\', '/').replace(/ /g, '%20')
+  return /[()]/.test(posix) ? `<${posix}>` : posix
+}
+
 // ─── 阶段 2：摄取完成，替换占位符 ─────────────────────────────────────────────
 
-function replacePlaceholder(placeholder: string, src: string): void {
-  const view = hostView
-  if (!view) return
+function applyEditorReplacement(view: EditorView, placeholder: string, replacement: string): boolean {
   const doc = view.state.doc
   const full = doc.sliceString(0, doc.length)
   const at = full.indexOf(placeholder)
-  if (at < 0) return // 用户删掉了占位符，或已切到别的文档：放弃这次替换
-  const alt = /^!\[([^\]]*)\]/.exec(placeholder)?.[1] ?? 'image'
+  if (at < 0) return false
+  // 取消时同时清掉占位符紧跟的分隔空格
+  const removeEnd = replacement === '' && full[at + placeholder.length] === ' '
+    ? at + placeholder.length + 1
+    : at + placeholder.length
+  const sel = view.state.selection.main
+  const cursorInside = sel.from >= at && sel.to <= removeEnd
   view.dispatch({
-    changes: { from: at, to: at + placeholder.length, insert: `![${alt}](${src})` },
+    changes: { from: at, to: removeEnd, insert: replacement },
+    // 光标原本停在占位符里时，替换完推到图片末尾之后，让新写回的网络图立刻渲染出来
+    ...(cursorInside ? { selection: { anchor: at + replacement.length } } : {}),
   })
+  return true
+}
+
+function replacePlaceholder(placeholder: string, src: string): void {
+  const alt = /^!\[([^\]]*)\]/.exec(placeholder)?.[1] ?? 'image'
+  const replacement = src ? `![${alt}](${formatMarkdownImageDest(src)})` : ''
+  if (placeholderHandler?.(placeholder, replacement)) return
+  const view = hostView
+  if (!view) return
+  applyEditorReplacement(view, placeholder, replacement)
+}
+
+export function replacePlaceholderInEditorView(view: EditorView, placeholder: string, replacement: string): boolean {
+  return applyEditorReplacement(view, placeholder, replacement)
 }
 
 let noticeTimer: ReturnType<typeof setTimeout> | null = null
-/** 上传失败降级、无法保存等提示：借页面右下角一块临时浮层，3.5s 自散。 */
+/** 上传失败降级、无法保存等提示：借页面下方一块临时浮层，6s 自散。 */
 function showNotice(text: string): void {
   let host = document.getElementById('colamd-ct-notice')
   if (!host) {
@@ -78,7 +130,7 @@ function showNotice(text: string): void {
   host.textContent = text
   host.hidden = false
   if (noticeTimer) clearTimeout(noticeTimer)
-  noticeTimer = setTimeout(() => { host!.hidden = true }, 3500)
+  noticeTimer = setTimeout(() => { host!.hidden = true }, 6000)
 }
 
 // ─── 询问弹窗（insertBehavior = ask 时）──────────────────────────────────────
@@ -157,13 +209,14 @@ async function ingestAndReplace(placeholder: string, file: ImageFileInput, behav
       name: file.name,
       mime: file.mime,
       bytes: file.bytes,
-      docPath: docPathProvider(),
+      docPath: file.docPath !== undefined ? file.docPath : docPathProvider(),
       sourcePath: file.sourcePath ?? null,
     }, behavior)
     if (result.ok) {
       replacePlaceholder(placeholder, result.src)
       if (result.warning) showNotice(result.warning)
     } else {
+      replacePlaceholder(placeholder, '')
       showNotice(result.error)
     }
     return
@@ -180,11 +233,12 @@ async function ingestAndReplace(placeholder: string, file: ImageFileInput, behav
 /** 插入一组图片：先落占位符，再按设置（或询问结果）摄取。 */
 export async function insertImages(view: EditorView, files: ImageFileInput[], pos?: number): Promise<void> {
   if (files.length === 0) return
+  const docPath = docPathProvider()
   const at = pos ?? view.state.selection.main.to
   const entries = files.map((file) => {
     const src = placeholderSrc()
     const placeholder = `![${altOf(file.name)}](${src})`
-    return { placeholder, file }
+    return { placeholder, file: { ...file, docPath } }
   })
   const text = entries.map((entry) => entry.placeholder).join(' ') + ' '
   view.dispatch({
@@ -196,7 +250,11 @@ export async function insertImages(view: EditorView, files: ImageFileInput[], po
   const settings = await window.electronAPI?.getSettings()
   if (!settings || settings.image.insertBehavior === 'ask') {
     behavior = await askBehavior(files)
-    if (!behavior) return // 用户取消：占位符留着（可手动删），不动磁盘不上传
+    view.focus()
+    if (!behavior) {
+      for (const { placeholder } of entries) replacePlaceholder(placeholder, '')
+      return
+    }
   } else {
     behavior = settings.image.insertBehavior === 'reference' ? 'reference' : settings.image.insertBehavior
   }
@@ -210,6 +268,54 @@ export async function insertImages(view: EditorView, files: ImageFileInput[], po
 /** 「插入图片…」命令（Ctrl+Shift+I）：主进程对话框选完文件后从这里进。 */
 export function insertPickedImages(view: EditorView, picked: PickedImage[]): void {
   void insertImages(view, picked)
+}
+
+/** 源码模式（textarea）内插入图片：走同一套占位符 + 询问 + 图床摄取管线。 */
+export async function insertImagesInTextarea(
+  ta: HTMLTextAreaElement,
+  files: ImageFileInput[],
+  onMutate: () => void,
+): Promise<void> {
+  if (files.length === 0) return
+  const docPath = docPathProvider()
+  const start = ta.selectionStart ?? ta.value.length
+  const end = ta.selectionEnd ?? start
+  const entries = files.map((file) => {
+    const src = placeholderSrc()
+    const placeholder = `![${altOf(file.name)}](${src})`
+    return { placeholder, file: { ...file, docPath } }
+  })
+  const text = entries.map((entry) => entry.placeholder).join(' ') + ' '
+  const scrollTop = ta.scrollTop
+  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end)
+  ta.selectionStart = ta.selectionEnd = start + text.length
+  ta.scrollTop = scrollTop
+  onMutate()
+
+  let behavior: IngestBehavior | null = null
+  const settings = await window.electronAPI?.getSettings()
+  if (!settings || settings.image.insertBehavior === 'ask') {
+    behavior = await askBehavior(files)
+    ta.focus()
+    if (!behavior) {
+      for (const { placeholder } of entries) replacePlaceholder(placeholder, '')
+      return
+    }
+  } else {
+    behavior = settings.image.insertBehavior === 'reference' ? 'reference' : settings.image.insertBehavior
+  }
+
+  for (const { placeholder, file } of entries) {
+    void ingestAndReplace(placeholder, file, behavior)
+  }
+}
+
+export function insertPickedImagesInTextarea(
+  ta: HTMLTextAreaElement,
+  picked: PickedImage[],
+  onMutate: () => void,
+): void {
+  void insertImagesInTextarea(ta, picked, onMutate)
 }
 
 // ─── 非图片文件 → 链接（拖入 / 粘贴）─────────────────────────────────────────
@@ -254,35 +360,124 @@ function insertFileLinks(view: EditorView, paths: string[], pos: number): boolea
 // ─── CodeMirror DOM 事件接管 ─────────────────────────────────────────────────
 
 const IMAGE_MIME = /^image\//i
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i
+const MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
+}
+
+function isImageFile(file: File): boolean {
+  return IMAGE_MIME.test(file.type) || IMAGE_EXT_RE.test(file.name)
+}
+
+function inferImageMime(file: File): string {
+  if (IMAGE_MIME.test(file.type)) return file.type
+  const ext = IMAGE_EXT_RE.exec(file.name)?.[1]?.toLowerCase()
+  return (ext && MIME_BY_EXT[ext]) || 'image/png'
+}
+
+/** 合并 dataTransfer.files 与 dataTransfer.items 中的文件（部分截图工具只填了 items）。 */
+function extractTransferFiles(data: DataTransfer): File[] {
+  const list = Array.from(data.files ?? [])
+  const seen = new Set(list.map((f) => `${f.name}:${f.size}:${f.type}`))
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind !== 'file') continue
+    const file = item.getAsFile()
+    if (!file) continue
+    const key = `${file.name}:${file.size}:${file.type}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      list.push(file)
+    }
+  }
+  return list
+}
 
 async function fileToInput(file: File): Promise<ImageFileInput> {
   const bytes = await file.arrayBuffer()
   return {
     name: file.name,
-    mime: file.type || 'image/png',
+    mime: inferImageMime(file),
     bytes,
     sourcePath: window.electronAPI?.getPathForFile(file) ?? null,
   }
 }
 
-/** 网页里「复制图片」带来的 <img src="https://...">：按引用直接插。 */
+/** 网页里「复制图片」带来的 <img src="https://...">：解码实体后按引用直接插。 */
 function imageUrlFromHtml(data: DataTransfer | null): string | null {
   const html = data?.getData('text/html')
   if (!html || html.length > 1_000_000) return null
-  const match = /<img[^>]+src=["']([^"']+)["']/i.exec(html)
-  const src = match?.[1] ?? null
-  if (!src) return null
+  const match = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(html)
+  const raw = match?.[1] ?? match?.[2] ?? null
+  if (!raw) return null
+  const src = decodeHtmlEntities(raw).trim()
   if (/^https?:\/\//i.test(src)) return src
   if (/^data:image\//i.test(src) && src.length < 200_000) return src
   return null
+}
+
+/** 源码模式 textarea 的粘贴处理器。 */
+export function handleTextareaImagePaste(
+  event: ClipboardEvent,
+  ta: HTMLTextAreaElement,
+  onMutate: () => void,
+): boolean {
+  const data = event.clipboardData
+  if (!data) return false
+  const files = extractTransferFiles(data)
+  const imageFiles = files.filter(isImageFile)
+  if (imageFiles.length === 0) {
+    const url = imageUrlFromHtml(data)
+    if (!url) return false
+    event.preventDefault()
+    const inserted = `![](${formatMarkdownImageDest(url)}) `
+    const start = ta.selectionStart ?? ta.value.length
+    const end = ta.selectionEnd ?? start
+    ta.value = ta.value.slice(0, start) + inserted + ta.value.slice(end)
+    ta.selectionStart = ta.selectionEnd = start + inserted.length
+    onMutate()
+    return true
+  }
+  event.preventDefault()
+  void (async () => {
+    const inputs = await Promise.all(imageFiles.map(fileToInput))
+    await insertImagesInTextarea(ta, inputs, onMutate)
+  })()
+  return true
+}
+
+/** 源码模式 textarea 的拖拽处理器。 */
+export function handleTextareaImageDrop(
+  event: DragEvent,
+  ta: HTMLTextAreaElement,
+  onMutate: () => void,
+): boolean {
+  const data = event.dataTransfer
+  if (!data) return false
+  const files = extractTransferFiles(data)
+  const imageFiles = files.filter(isImageFile)
+  if (imageFiles.length === 0) return false
+  event.preventDefault()
+  void (async () => {
+    const inputs = await Promise.all(imageFiles.map(fileToInput))
+    await insertImagesInTextarea(ta, inputs, onMutate)
+  })()
+  return true
 }
 
 export const imageInputHandlers = {
   paste(event: ClipboardEvent, view: EditorView): boolean {
     const data = event.clipboardData
     if (!data) return false
-    const files = Array.from(data.files ?? [])
-    const imageFiles = files.filter((file) => IMAGE_MIME.test(file.type))
+    const files = extractTransferFiles(data)
+    const imageFiles = files.filter(isImageFile)
     if (imageFiles.length === 0) {
       // 复制的非图片文件（Ctrl+C 一个 .md / .pdf）→ 插文件链接
       const otherPaths = files.map((file) => window.electronAPI?.getPathForFile(file) ?? '').filter(Boolean)
@@ -295,9 +490,10 @@ export const imageInputHandlers = {
       if (!url) return false
       event.preventDefault()
       const at = view.state.selection.main.to
+      const inserted = `![](${formatMarkdownImageDest(url)}) `
       view.dispatch({
-        changes: { from: at, insert: `![](${url}) ` },
-        selection: { anchor: at + url.length + 6 },
+        changes: { from: at, insert: inserted },
+        selection: { anchor: at + inserted.length },
       })
       return true
     }
@@ -312,8 +508,8 @@ export const imageInputHandlers = {
   drop(event: DragEvent, view: EditorView): boolean {
     const data = event.dataTransfer
     if (!data) return false
-    const files = Array.from(data.files ?? [])
-    const imageFiles = files.filter((file) => IMAGE_MIME.test(file.type))
+    const files = extractTransferFiles(data)
+    const imageFiles = files.filter(isImageFile)
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.to
     if (imageFiles.length > 0) {
       // 图片拖进正文 = 走图片管线（上传/复制/引用）

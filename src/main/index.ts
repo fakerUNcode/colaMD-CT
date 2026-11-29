@@ -7,7 +7,7 @@ import { appendFile, readFile, writeFile, readdir, copyFile, mkdir, stat } from 
 import { watch, FSWatcher, existsSync, readdirSync, readFileSync, writeFileSync, statSync } from 'fs'
 import { resolveMarkdownLink } from './markdown-link'
 import { getSettings, updateSettings, getMergedAccelerators, type SettingsPatch } from './settings'
-import { ingestImage, pickImageFiles } from './image-upload'
+import { ingestImage, pickImageFiles, fetchRemoteImage } from './image-upload'
 import { EDITOR_COMMANDS } from '../shared/commands'
 import type { ImageMenuRequest } from '../shared/image-syntax'
 
@@ -2830,16 +2830,30 @@ ipcMain.handle('settings:update', (_event, patch: SettingsPatch) => {
 ipcMain.handle('image:ingest', (_event, payload: unknown, behavior?: 'upload' | 'copy' | 'reference') => {
   if (!payload || typeof payload !== 'object') return { ok: false, error: 'bad payload' }
   const data = payload as { name?: unknown; mime?: unknown; bytes?: unknown; docPath?: unknown; sourcePath?: unknown }
-  if (typeof data.name !== 'string' || typeof data.mime !== 'string' || !(data.bytes instanceof ArrayBuffer)) {
+  if (typeof data.name !== 'string' || typeof data.mime !== 'string') {
+    return { ok: false, error: 'bad payload' }
+  }
+  let bytes: ArrayBuffer | null = null
+  if (data.bytes instanceof ArrayBuffer) {
+    bytes = data.bytes
+  } else if (ArrayBuffer.isView(data.bytes)) {
+    bytes = data.bytes.buffer.slice(data.bytes.byteOffset, data.bytes.byteOffset + data.bytes.byteLength) as ArrayBuffer
+  }
+  if (!bytes) {
     return { ok: false, error: 'bad payload' }
   }
   return ingestImage({
     name: data.name,
     mime: data.mime,
-    bytes: data.bytes,
+    bytes,
     docPath: typeof data.docPath === 'string' ? data.docPath : null,
     sourcePath: typeof data.sourcePath === 'string' ? data.sourcePath : null,
   }, behavior)
+})
+
+ipcMain.handle('image:fetch-remote', (_event, rawUrl: unknown) => {
+  if (typeof rawUrl !== 'string' || !rawUrl) return { ok: false as const }
+  return fetchRemoteImage(rawUrl)
 })
 
 ipcMain.handle('image:pick-files', (event) => {

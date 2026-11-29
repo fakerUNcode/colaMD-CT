@@ -7,11 +7,21 @@
 /** 整段源码就是一个 `<img …>` 标签。 */
 export const IMG_TAG_RE = /^<\s*img\b[^>]*>$/i
 
+/** 解码 HTML 属性里的常见字符实体（尤其是 URL 查询参数中的 &amp;）。 */
+export function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&#x0*27;/gi, "'")
+}
+
 /** `<img>` 标签里一个属性的值（双引号 / 单引号 / 不加引号都认）。 */
 export function imgAttr(tag: string, name: string): string | undefined {
   const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag)
   if (!match) return undefined
-  return match[1] ?? match[2] ?? match[3] ?? ''
+  return decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? '')
 }
 
 export interface ImageSource {
@@ -24,19 +34,98 @@ export interface ImageSource {
   width?: number
 }
 
-const MARKDOWN_RE = /^!\[([^\]]*)\]\(\s*(<[^>]*>|[^)\s]+)(\s+"[^"]*")?\s*\)$/
+/**
+ * 扫描一段带平衡圆括号、尖括号及三种标题写法（"…" / '…' / (…)）的 Markdown 图片语法：
+ * `![alt](src)` / `![alt](<src> "title")` / `![alt](https://a.com/x_(1).png 'title')`。
+ */
+export function matchMarkdownImageAt(input: string, from = 0): { end: number; alt: string; src: string; title?: string } | null {
+  if (input[from] !== '!' || input[from + 1] !== '[') return null
+  let i = from + 2
+  while (i < input.length) {
+    if (input[i] === '\\' && i + 1 < input.length) {
+      i += 2
+      continue
+    }
+    if (input[i] === ']') break
+    if (input[i] === '\n') return null
+    i++
+  }
+  if (i >= input.length || input[i + 1] !== '(') return null
+  const alt = input.slice(from + 2, i)
+  let j = i + 2
+  while (j < input.length && (input[j] === ' ' || input[j] === '\t')) j++
+  if (j >= input.length) return null
+
+  let src = ''
+  if (input[j] === '<') {
+    j++
+    const start = j
+    while (j < input.length && input[j] !== '>' && input[j] !== '\n') {
+      if (input[j] === '\\' && j + 1 < input.length) j += 2
+      else j++
+    }
+    if (input[j] !== '>') return null
+    src = input.slice(start, j)
+    j++
+  } else {
+    const start = j
+    let depth = 0
+    while (j < input.length) {
+      const ch = input[j]
+      if (ch === '\\' && j + 1 < input.length) {
+        j += 2
+        continue
+      }
+      if (/\s/.test(ch)) break
+      if (ch === '(') {
+        depth++
+      } else if (ch === ')') {
+        if (depth === 0) break
+        depth--
+      }
+      j++
+    }
+    src = input.slice(start, j)
+    if (!src || depth !== 0) return null
+  }
+
+  while (j < input.length && (input[j] === ' ' || input[j] === '\t')) j++
+  let title: string | undefined
+  if (j < input.length && (input[j] === '"' || input[j] === "'" || input[j] === '(')) {
+    const closeQuote = input[j] === '(' ? ')' : input[j]
+    j++
+    const tStart = j
+    while (j < input.length && input[j] !== closeQuote && input[j] !== '\n') {
+      if (input[j] === '\\' && j + 1 < input.length) j += 2
+      else j++
+    }
+    if (input[j] !== closeQuote) return null
+    title = input.slice(tStart, j)
+    j++
+    while (j < input.length && (input[j] === ' ' || input[j] === '\t')) j++
+  }
+
+  if (input[j] !== ')') return null
+  return { end: j + 1, alt, src, ...(title !== undefined && title !== '' ? { title } : {}) }
+}
+
+export function parseMarkdownImage(source: string): { alt: string; src: string; title?: string } | null {
+  const trimmed = source.trim()
+  const match = matchMarkdownImageAt(trimmed, 0)
+  if (!match || match.end !== trimmed.length) return null
+  return { alt: match.alt, src: match.src, ...(match.title !== undefined ? { title: match.title } : {}) }
+}
 
 /** 一段图片源码（两种写法都认）；不是图片返回 null。 */
 export function imageSource(source: string): ImageSource | null {
   const trimmed = source.trim()
-  const markdown = MARKDOWN_RE.exec(trimmed)
+  const markdown = parseMarkdownImage(trimmed)
   if (markdown) {
-    const title = markdown[3]?.trim().slice(2, -1)
     return {
       form: 'markdown',
-      src: markdown[2].replace(/^<|>$/g, ''),
-      alt: markdown[1],
-      ...(title !== undefined && title !== '' ? { title } : {}),
+      src: markdown.src,
+      alt: markdown.alt,
+      ...(markdown.title !== undefined ? { title: markdown.title } : {}),
     }
   }
   if (IMG_TAG_RE.test(trimmed)) {

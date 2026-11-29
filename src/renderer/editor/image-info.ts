@@ -86,7 +86,7 @@ export function showImageInfoCard(view: EditorView, wrap: HTMLElement): void {
     unknown: zh ? '未知' : 'unknown',
   }
 
-  const absolute = img.src
+  const absolute = img.dataset.originalSrc || img.src
   let name = t.unknown
   try {
     const rawSrc = info?.src ?? absolute
@@ -215,12 +215,13 @@ export function showImageContextMenu(
   const natural = img.naturalWidth || displayed
   const current = info.width ?? displayed
   lastTarget = { from, to, displayed, natural, wrap: target.wrap ?? null }
+  const effectiveSrc = img.dataset.originalSrc || img.src
   const request: ImageMenuRequest = {
     from,
     to,
-    src: img.src,
+    src: effectiveSrc,
     rawSrc: info.src,
-    local: img.src.startsWith('file:'),
+    local: effectiveSrc.startsWith('file:'),
     // 没设过宽度时不放大超过图片自身（放大会糊）；设过的以设的为准
     canZoomIn: current > 0 && current < natural,
     canZoomOut: current > MIN_WIDTH,

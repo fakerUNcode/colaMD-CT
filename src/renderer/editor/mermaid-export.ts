@@ -15,7 +15,7 @@
 
 import { renderMermaid } from './mermaid-bridge'
 
-const MERMAID_FENCE = /^([ \t]*)```[ \t]*mermaid[ \t]*\r?\n([\s\S]*?)^\1```[ \t]*$/gm
+const MERMAID_FENCE = /^((?:[ \t]*>[ \t]?)*[ \t]*)(`{3,}|~{3,})[ \t]*mermaid[ \t]*\r?\n([\s\S]*?)^(?:[ \t]*>[ \t]?)*[ \t]*\2[ \t]*$/gim
 
 export interface WordExportPayload {
   content: string
@@ -69,12 +69,18 @@ export async function markdownForWord(markdown: string, chinese: boolean): Promi
   const fences: Array<{ start: number; end: number; code: string }> = []
   MERMAID_FENCE.lastIndex = 0
   for (let match = MERMAID_FENCE.exec(markdown); match; match = MERMAID_FENCE.exec(markdown)) {
-    const indent = match[1] ?? ''
-    const body = match[2] ?? ''
+    const lead = match[1] ?? ''
+    const body = match[3] ?? ''
+    const lines = body.replace(/\r?\n$/, '').split(/\r?\n/).map((line) => {
+      if (lead.includes('>')) {
+        return line.replace(/^(?:[ \t]*>[ \t]?)+/, '')
+      }
+      return lead ? line.replace(new RegExp(`^${lead.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), '') : line
+    })
     fences.push({
       start: match.index,
       end: match.index + match[0].length,
-      code: (indent ? body.replace(new RegExp(`^${indent}`, 'gm'), '') : body).trimEnd(),
+      code: lines.join('\n').trimEnd(),
     })
   }
   if (fences.length === 0) return { content: markdown, images: {} }

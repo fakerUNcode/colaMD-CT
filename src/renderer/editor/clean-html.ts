@@ -54,7 +54,7 @@ function lineKind(line: HTMLElement, includeList = true): LineKind {
   if (includeList) for (let depth = 0; depth <= 6; depth++) {
     if (classes.contains(`cm-md-li-${depth}`)) return 'li'
   }
-  if ((line.textContent ?? '').trim() === '' && line.querySelector('img') === null) return 'empty'
+  if ((line.textContent ?? '').trim() === '' && line.querySelector('img, svg') === null) return 'empty'
   return 'p'
 }
 
@@ -72,8 +72,18 @@ function isOrdered(line: HTMLElement): boolean {
   return !!mark && /^\s*\d+[.)]/.test(mark.textContent ?? '')
 }
 
+function serializeImg(img: HTMLImageElement): string {
+  const original = img.dataset.originalSrc
+  if (!original) return img.outerHTML
+  const clone = img.cloneNode(false) as HTMLImageElement
+  clone.setAttribute('src', original)
+  clone.removeAttribute('data-original-src')
+  return clone.outerHTML
+}
+
 function inlineHTML(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return escapeText(node.textContent ?? '')
+  if (node instanceof SVGElement) return node.outerHTML
   if (!(node instanceof HTMLElement)) return ''
 
   const classes = node.classList
@@ -96,11 +106,11 @@ function inlineHTML(node: Node): string {
   if (classes.contains('cm-md-math') || classes.contains('cm-md-mermaid')) {
     return node.innerHTML
   }
-  if (node.tagName === 'IMG') return node.outerHTML
+  if (node.tagName === 'IMG') return serializeImg(node as HTMLImageElement)
   if (classes.contains('cm-md-image')) {
     // 编辑器给图片套了一层定位用的 span，交出去的文档里只要那张图
     const img = node.querySelector('img')
-    return img ? img.outerHTML : ''
+    return img ? serializeImg(img) : ''
   }
 
   for (const [className, tag] of Object.entries(INLINE_TAGS)) {
@@ -240,6 +250,10 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
       shell.replaceWith(...Array.from(shell.childNodes))
     }
     for (const element of [clone, ...Array.from(clone.querySelectorAll<HTMLElement>('*'))]) {
+      if (element.tagName === 'IMG' && element.dataset.originalSrc) {
+        element.setAttribute('src', element.dataset.originalSrc)
+        element.removeAttribute('data-original-src')
+      }
       element.classList.remove(...Array.from(element.classList).filter((name) => name.startsWith('cm-md-')))
       element.removeAttribute('contenteditable')
       for (const attribute of ['data-source-from', 'data-source-to', 'data-list-path', 'data-line']) {

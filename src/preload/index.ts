@@ -115,7 +115,8 @@ export interface ElectronAPI {
   updateSettings: (patch: SettingsPatch) => Promise<AppSettings>
   onSettingsChanged: (callback: (settings: AppSettings) => void) => void
   onOpenPreferences: (callback: () => void) => void
-  ingestImage: (payload: { name: string; mime: string; bytes: ArrayBuffer; docPath: string | null; sourcePath?: string | null }, behavior?: 'upload' | 'copy' | 'reference') => Promise<{ ok: true; src: string; warning?: string } | { ok: false; error: string }>
+  ingestImage: (payload: { name: string; mime: string; bytes: ArrayBuffer | Uint8Array; docPath: string | null; sourcePath?: string | null }, behavior?: 'upload' | 'copy' | 'reference') => Promise<{ ok: true; src: string; warning?: string } | { ok: false; error: string }>
+  fetchRemoteImage: (url: string) => Promise<{ ok: true; mime: string; bytes: ArrayBuffer } | { ok: false }>
   pickImageFiles: () => Promise<{ name: string; mime: string; bytes: ArrayBuffer; sourcePath: string }[] | null>
   statImage: (url: string) => Promise<{ size: number; mtime: number } | null>
   showTableContextMenu: (payload: { canMoveRowUp: boolean; canMoveRowDown: boolean; canMoveColLeft: boolean; canMoveColRight: boolean; canDeleteRow: boolean; canDeleteCol: boolean }) => Promise<void>
@@ -345,9 +346,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onOpenPreferences: (callback: () => void) => {
     ipcRenderer.on('open-preferences', () => callback())
   },
-  ingestImage: (payload: { name: string; mime: string; bytes: ArrayBuffer; docPath: string | null; sourcePath?: string | null }, behavior?: 'upload' | 'copy' | 'reference') => {
+  ingestImage: (payload: { name: string; mime: string; bytes: ArrayBuffer | Uint8Array; docPath: string | null; sourcePath?: string | null }, behavior?: 'upload' | 'copy' | 'reference') => {
     return ipcRenderer.invoke('image:ingest', payload, behavior)
   },
+  fetchRemoteImage: (url: string) => ipcRenderer.invoke('image:fetch-remote', url) as Promise<{ ok: true; mime: string; bytes: ArrayBuffer } | { ok: false }>,
   pickImageFiles: () => ipcRenderer.invoke('image:pick-files'),
   statImage: (url: string) => ipcRenderer.invoke('image:stat', url),
   showTableContextMenu: (payload: { canMoveRowUp: boolean; canMoveRowDown: boolean; canMoveColLeft: boolean; canMoveColRight: boolean; canDeleteRow: boolean; canDeleteCol: boolean }) => {

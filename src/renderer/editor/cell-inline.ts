@@ -23,7 +23,8 @@
 import katex from 'katex'
 import { scanMath, type MathRange } from './math-scan'
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
-import { imgAttr } from '../../shared/image-syntax'
+import { attachImageLoading } from './image-render'
+import { imgAttr, matchMarkdownImageAt } from '../../shared/image-syntax'
 
 // ─── 与正文渲染层共用的小件 ──────────────────────────────────────────────────
 
@@ -44,8 +45,22 @@ export function decodeEntity(raw: string): string | null {
 /** 把文件里的图片地址解析成浏览器能加载的地址。 */
 export function resolveImageSrc(raw: string, base: string | null): string {
   const value = raw.trim().replace(/^<|>$/g, '')
-  if (/^(?:https?:|file:|data:|blob:)/i.test(value)) return value
-  if (!base) return value
+  if (!value) return ''
+  if (value.startsWith('//')) return `https:${value}`
+  if (/^(?:https?:|file:|data:|blob:|colamd-ct:)/i.test(value)) return value
+  // Windows 绝对盘符路径（未命名文档本地副本、保留原路径）：Electron 渲染端必须走 file:///
+  if (/^[a-zA-Z]:[\\/]/.test(value)) {
+    const posix = value.replaceAll('\\', '/')
+    const encoded = encodeURI(posix).replace(/%25([0-9a-fA-F]{2})/g, '%$1').replace(/#/g, '%23').replace(/\?/g, '%3F')
+    return `file:///${encoded}`
+  }
+  if (!base) {
+    if (value.startsWith('/')) {
+      const encoded = encodeURI(value).replace(/%25([0-9a-fA-F]{2})/g, '%$1').replace(/#/g, '%23').replace(/\?/g, '%3F')
+      return `file://${encoded}`
+    }
+    return value
+  }
   try {
     return new URL(value.replaceAll('\\', '/'), base).href
   } catch {
@@ -266,7 +281,6 @@ interface Scan {
   region: Int32Array
 }
 
-const IMAGE_RE = /^!\[([^\]]*)\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\s*\)/
 const LINK_RE = /^\[([^\]]*)\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\s*\)/
 const AUTOLINK_RE = /^<(?:[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]+|[^\s<>@]+@[^\s<>@]+)>/
 const ENTITY_RE = /^&(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});/
@@ -441,11 +455,11 @@ function scan(text: string, inlineMath: boolean): Scan {
       }
     }
     if (ch === '!' && text[i + 1] === '[') {
-      const match = IMAGE_RE.exec(rest)
+      const match = matchMarkdownImageAt(rest, 0)
       if (match) {
-        add({ kind: 'image', from: i, to: i + match[0].length, alt: match[1], href: match[2] })
-        cover(i, i + match[0].length)
-        i += match[0].length
+        add({ kind: 'image', from: i, to: i + match.end, alt: match.alt, href: match.src })
+        cover(i, i + match.end)
+        i += match.end
         continue
       }
     }
@@ -737,10 +751,11 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
     }
     case 'image': {
       const img = document.createElement('img')
-      img.src = resolveImageSrc(token.href ?? '', base)
+      const resolved = resolveImageSrc(token.href ?? '', base)
       img.alt = token.alt ?? ''
       const className = markClassCovering(ctx.marks, token.from, token.to)
       if (className) img.classList.add(className)
+      attachImageLoading(img, resolved)
       parent.appendChild(img)
       recordWhole(ctx, ATOM.image, token.from, token.to)
       break
@@ -774,9 +789,9 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
         const style = styleAttr ? cleanStyle(styleAttr[1] ?? styleAttr[2] ?? '') : ''
         const otherAttrs = tag.attrs.replace(/\sstyle\s*=\s*(?:"[^"]*"|'[^']*')/i, '').trim()
         const semantic = HTML_SEMANTIC[tag.name]
-        // 带其它属性（class / color…）的标签没法用「藏标签 + 加样式」表达：整段画成消毒后的
-        // 真 HTML，里面的 markdown 不再解析（这是 HTML，本该如此）
-        if (!semantic && otherAttrs) {
+        // 带其它属性（class / color…）或 svg 自身标签没法用「藏标签 + 加样式」表达：
+        // 整段画成消毒后的真 HTML，里面的 markdown 不再解析（这是 HTML，本该如此）
+        if (!semantic && (otherAttrs || tag.name === 'svg' || tag.name === 'picture')) {
           appendHtmlAtom(parent, ctx, text.slice(token.from, token.to), token.from, token.to)
           break
         }
@@ -792,12 +807,13 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
         // `<img>` 标签（缩放过的图片）：按图片画，相对路径按文档地址解析，带上显式宽度
         const raw = text.slice(token.from, token.to)
         const img = document.createElement('img')
-        img.src = resolveImageSrc(imgAttr(raw, 'src') ?? '', base)
+        const resolved = resolveImageSrc(imgAttr(raw, 'src') ?? '', base)
         img.alt = imgAttr(raw, 'alt') ?? ''
         const width = Number.parseInt(imgAttr(raw, 'width') ?? '', 10)
         if (width > 0) img.setAttribute('width', String(width))
         const className = markClassCovering(ctx.marks, token.from, token.to)
         if (className) img.classList.add(className)
+        attachImageLoading(img, resolved)
         parent.appendChild(img)
         recordWhole(ctx, ATOM.image, token.from, token.to)
         break
@@ -824,6 +840,10 @@ function appendHtmlAtom(parent: HTMLElement, ctx: RenderContext, html: string, f
   const className = markClassCovering(ctx.marks, from, to)
   if (className) el.classList.add(className)
   el.appendChild(sanitizeHTML(html))
+  for (const img of Array.from(el.querySelectorAll('img'))) {
+    const rawSrc = img.getAttribute('src') ?? ''
+    if (rawSrc) attachImageLoading(img, resolveImageSrc(rawSrc, ctx.base))
+  }
   parent.appendChild(el)
   recordWhole(ctx, ATOM.html, from, to)
 }

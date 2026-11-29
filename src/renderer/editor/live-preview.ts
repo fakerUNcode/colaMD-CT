@@ -29,11 +29,12 @@ import { scanMath, excludedRanges, frontmatterRange, type Excluded, type MathRan
 import { renderMermaid, attachDiagramZoom, detachDiagramZoom, isDiagramZoomed } from './mermaid-bridge'
 import { searchStateField } from './search-highlight'
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
+import { attachImageLoading } from './image-render'
 import {
   renderCell, mathElement, decodeEntity, resolveImageSrc, parseHtmlTag, HTML_SEMANTIC, HTML_VOID, noteCellOffset,
   type CellSearchSpan,
 } from './cell-inline'
-import { IMG_TAG_RE, imgAttr } from '../../shared/image-syntax'
+import { IMG_TAG_RE, imgAttr, parseMarkdownImage } from '../../shared/image-syntax'
 import { footnoteDefinitions, footnoteNumbers, FOOTNOTE_REF_RE } from './footnotes'
 import { isChinese } from '../ui-language'
 import { attachColumnResize, applyPendingCellFocus } from './table-ops'
@@ -319,13 +320,6 @@ export const documentFileUrlField = StateField.define<string | null>({
   },
 })
 
-/** `![alt](src)` / `![alt](<src> "title")`。解析不了就返回 null，退回源码。 */
-function parseImage(source: string): { alt: string; src: string } | null {
-  const match = /^!\[([^\]]*)\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\s*\)$/.exec(source.trim())
-  if (!match) return null
-  return { alt: match[1], src: match[2] }
-}
-
 /**
  * 图片。
  *
@@ -369,17 +363,23 @@ class ImageWidget extends WidgetType {
     const wrap = document.createElement('span')
     wrap.className = this.html ? 'cm-md-image cm-md-image-html' : 'cm-md-image'
     withSourceRange(wrap, this.from, this.to)
+    if (this.src.startsWith('colamd-ct:uploading-')) {
+      wrap.classList.add('cm-md-image-uploading')
+      wrap.textContent = isChinese() ? '上传中…' : 'Uploading…'
+      return wrap
+    }
     const img = document.createElement('img')
-    img.src = this.src
     img.alt = this.alt
     if (this.width > 0) img.setAttribute('width', String(this.width))
-    img.addEventListener('load', () => {
-      remeasureAfterDraw()
-    })
-    img.addEventListener('error', () => {
-      wrap.classList.add('cm-md-image-failed')
-      wrap.textContent = this.source
-      remeasureAfterDraw()
+    attachImageLoading(img, this.src, {
+      onLoad: () => {
+        remeasureAfterDraw()
+      },
+      onFinalError: () => {
+        wrap.classList.add('cm-md-image-failed')
+        wrap.textContent = this.source
+        remeasureAfterDraw()
+      },
     })
     wrap.appendChild(img)
     return wrap
@@ -824,12 +824,12 @@ function collectTaskItems(state: EditorState, ranges: DecorationRange[], front: 
  * 失败就把代码块原样留着——图是锦上添花，代码是用户写的东西。
  */
 class MermaidWidget extends WidgetType {
-  constructor(readonly code: string, readonly key: string, readonly from: number, readonly to: number) {
+  constructor(readonly code: string, readonly from: number, readonly to: number) {
     super()
   }
 
   eq(other: MermaidWidget): boolean {
-    return other.key === this.key && other.from === this.from && other.to === this.to
+    return other.code === this.code && other.from === this.from && other.to === this.to
   }
 
   toDOM(): HTMLElement {
@@ -898,32 +898,65 @@ function mermaidSourceShown(state: EditorState, from: number, to: number): boole
   return isBlockActive(state, from, to) || searchCurrentIn(state, from, to)
 }
 
+/**
+ * 提取闭合的 Mermaid 围栏代码（支持 ``` / ~~~、大小写 MERMAID、引用块前缀 >、列表缩进）。
+ * 未闭合或内容为空时返回 null，保留原代码块。
+ */
+function extractMermaidFence(state: EditorState, node: { from: number; to: number }): string | null {
+  const doc = state.doc
+  const startLine = doc.lineAt(node.from)
+  const endLine = doc.lineAt(Math.max(node.from, node.to - 1))
+  if (endLine.number - startLine.number < 2) return null
+
+  const openingPrefix = startLine.text.slice(0, node.from - startLine.from)
+  const hasQuote = QUOTE_PREFIX_RE.test(openingPrefix)
+  const opening = doc.sliceString(node.from, startLine.to).trim()
+  const openMatch = /^(`{3,}|~{3,})\s*mermaid\s*$/i.exec(opening)
+  if (!openMatch) return null
+
+  const fenceChar = openMatch[1][0]
+  const fenceLen = openMatch[1].length
+  const closingText = hasQuote ? endLine.text.replace(QUOTE_PREFIX_RE, '') : endLine.text
+  const closeMatch = new RegExp(`^\\s*(${fenceChar}{${fenceLen},})\\s*$`).exec(closingText)
+  if (!closeMatch) return null
+
+  const rawLines: string[] = []
+  for (let n = startLine.number + 1; n < endLine.number; n++) {
+    let lineText = doc.line(n).text
+    if (hasQuote) lineText = lineText.replace(QUOTE_PREFIX_RE, '')
+    rawLines.push(lineText)
+  }
+  // 剥去列表/块缩进共用的最小前导空白，保留图表自身的相对缩进
+  let minIndent = Infinity
+  for (const line of rawLines) {
+    if (line.trim() === '') continue
+    const indent = /^[ ]*/.exec(line)?.[0].length ?? 0
+    if (indent < minIndent) minIndent = indent
+  }
+  const code = (minIndent > 0 && Number.isFinite(minIndent)
+    ? rawLines.map((line) => (line.trim() === '' ? '' : line.slice(minIndent)))
+    : rawLines
+  ).join('\n')
+  return code.trim() ? code : null
+}
+
 function collectMermaid(
   state: EditorState,
-  text: string,
   ranges: DecorationRange[],
   front: Range | null,
   zones: ActiveZone[],
 ): void {
   iterateContent(state, front, (node) => {
       if (node.name !== 'FencedCode') return
-      // 第一行是 ```mermaid 才画
-      const firstLineEnd = text.indexOf('\n', node.from)
-      if (firstLineEnd === -1) return
-      const opening = text.slice(node.from, firstLineEnd).trim()
-      if (!/^(`{3,}|~{3,})\s*mermaid\s*$/.test(opening)) return
-      // 去掉开头的 ```mermaid 行与结尾的 ```
-      const bodyStart = firstLineEnd + 1
-      const lastLineStart = text.lastIndexOf('\n', node.to - 1)
-      const code = text.slice(bodyStart, lastLineStart === -1 ? node.to : lastLineStart)
-      if (!code.trim()) return
+      const code = extractMermaidFence(state, node)
+      if (!code) return
       zones.push({ from: node.from, to: node.to, kind: 'block' })
       // 查找命中图里的文字（节点标签）时也退回源码：画出来的图里高亮落不上去
       if (mermaidSourceShown(state, node.from, node.to)) return
       ranges.push({
         from: node.from,
         to: node.to,
-        deco: Decoration.replace({ widget: new MermaidWidget(code, `${node.from}:${code.length}`, node.from, node.to) }),
+        deco: Decoration.replace({ widget: new MermaidWidget(code, node.from, node.to) }),
       })
   })
 }
@@ -1345,18 +1378,22 @@ function collectFootnotes(
 // 文件里的 HTML 照原样画出来，但先过一遍消毒（见 html-sanitize.ts）。
 // 画不出来就退回源码：和公式、mermaid 一样的规矩。
 
+const HTML_WIDGET_TAGS = new Set(['svg', 'picture', 'figure', 'details'])
+
 class HTMLWidget extends WidgetType {
   constructor(
     readonly source: string,
     readonly block: boolean,
     readonly from: number,
     readonly to: number,
+    readonly base: string | null = null,
   ) {
     super()
   }
 
   eq(other: HTMLWidget): boolean {
-    return other.source === this.source && other.block === this.block && other.from === this.from && other.to === this.to
+    return other.source === this.source && other.block === this.block && other.from === this.from
+      && other.to === this.to && other.base === this.base
   }
 
   toDOM(): HTMLElement {
@@ -1364,6 +1401,12 @@ class HTMLWidget extends WidgetType {
     wrap.className = this.block ? 'cm-md-html cm-md-html-block' : 'cm-md-html cm-md-html-inline'
     withSourceRange(wrap, this.from, this.to)
     wrap.appendChild(sanitizeHTML(this.source))
+    for (const img of Array.from(wrap.querySelectorAll('img'))) {
+      const rawSrc = img.getAttribute('src') ?? ''
+      if (!rawSrc) continue
+      const resolved = resolveImageSrc(rawSrc, this.base)
+      attachImageLoading(img, resolved, { onLoad: () => remeasureAfterDraw() })
+    }
     return wrap
   }
 }
@@ -1376,6 +1419,7 @@ function collectHTML(
   occupy: { from: number; to: number }[] = [],
   extras: RevealExtra[] = [],
 ): void {
+  const base = state.field(documentFileUrlField, false) ?? documentFileUrl
   // 成对的行内标签一起处理：闭标签的起点记下来，轮到它时就跳过
   const paired = new Set<number>()
   iterateContent(state, front, (node) => {
@@ -1409,9 +1453,9 @@ function collectHTML(
         const shown = within(state, node.from, close.to)
         extras.push({ from: node.from, to: close.to })
         const tagDeco = shown ? MARK({ class: 'cm-md-marker' }) : null
-        if (!semantic && otherAttrs) {
-          // 带其它属性（class / href / color…）的标签没法用「藏标签 + 加样式」表达：
-          // 整段画成真 HTML（消毒后）。里面的 markdown 不再解析——这是 HTML，本该如此。
+        if (!semantic && (otherAttrs || HTML_WIDGET_TAGS.has(tag.name))) {
+          // 带其它属性（class / href / color…）或 svg/picture 等结构化标签整段画成真 HTML（消毒后）。
+          // 里面的 markdown 不再解析——这是 HTML，本该如此。
           occupy.push({ from: node.from, to: close.to })
           if (tagDeco) {
             // 披露时只显示源码文字（两头的标签压淡），不画 widget
@@ -1421,7 +1465,7 @@ function collectHTML(
             ranges.push({
               from: node.from,
               to: close.to,
-              deco: Decoration.replace({ widget: new HTMLWidget(state.doc.sliceString(node.from, close.to), false, node.from, close.to) }),
+              deco: Decoration.replace({ widget: new HTMLWidget(state.doc.sliceString(node.from, close.to), false, node.from, close.to, base) }),
             })
           }
           return false
@@ -1448,7 +1492,7 @@ function collectHTML(
     ranges.push({
       from: node.from,
       to: node.to,
-      deco: Decoration.replace({ widget: new HTMLWidget(state.doc.sliceString(node.from, node.to), block, node.from, node.to) }),
+      deco: Decoration.replace({ widget: new HTMLWidget(state.doc.sliceString(node.from, node.to), block, node.from, node.to, base) }),
     })
     return false
   })
@@ -1529,6 +1573,8 @@ function collectImages(
   extras?: RevealExtra[],
 ): void {
   const base = state.field(documentFileUrlField, false) ?? documentFileUrl
+  let defs: Map<string, string> | null = null
+  const definitions = (): Map<string, string> => (defs ??= linkReferenceDefinitions(state, front))
   const push = (from: number, to: number, src: string, alt: string, width: number, html: boolean): boolean => {
     occupy?.push({ from, to })
     opaque?.push({ from, to })
@@ -1559,9 +1605,20 @@ function collectImages(
     }
     if (node.name !== 'Image') return
     const source = state.doc.sliceString(node.from, node.to)
-    const parsed = parseImage(source)
-    if (!parsed) return false
-    return push(node.from, node.to, parsed.src, parsed.alt, 0, false)
+    const parsed = parseMarkdownImage(source)
+    if (parsed) return push(node.from, node.to, parsed.src, parsed.alt, 0, false)
+
+    // 引用式图片：`![alt][id]` / `![alt][]` / `![alt]`
+    const label = node.node.getChild('LinkLabel')
+    const text = state.doc.sliceString(node.from, label ? label.from : node.to)
+    const close = text.lastIndexOf(']')
+    if (close < 2) return false
+    const alt = text.slice(2, close)
+    const rawLabel = label ? state.doc.sliceString(label.from + 1, label.to - 1) : ''
+    const refKey = normalizeLinkLabel(rawLabel || alt)
+    const defined = refKey ? definitions().get(refKey) : undefined
+    if (!defined) return false
+    return push(node.from, node.to, defined, alt, 0, false)
   })
 }
 
@@ -1774,8 +1831,7 @@ function collectInline(
           // 整块 Mermaid 替换与围栏空替换同起点时，增量更新会只留下空块。
           if (node.name === 'CodeMark' && fence?.name === 'FencedCode' &&
               !mermaidSourceShown(state, fence.from, fence.to) &&
-              /^(`{3,}|~{3,})\s*mermaid\s*$/.test(state.doc.sliceString(fence.from, state.doc.lineAt(fence.from).to).trim()) &&
-              codeInsideFence(state, fence).trim()) break
+              extractMermaidFence(state, fence)) break
           // 光标在这个构造里（或紧贴两端）时标记压淡显形（见 constructRevealed）。
           // 围栏代码块本身不在可披露之列——光标在代码块里时 ``` 不该跟着显形。
           // 错配修复对（宽松层）的半个定界符也归这里藏：光标落进修复对里时它同样要显形。
@@ -2420,7 +2476,7 @@ function buildDecorations(state: EditorState, flash: { from: number; to: number 
   collectFrontmatter(state, ranges, front, zones)
   collectTables(state, ranges, front, zones)
   collectTaskItems(state, ranges, front)
-  collectMermaid(state, text, ranges, front, zones)
+  collectMermaid(state, ranges, front, zones)
   // 公式先于高亮：它整段被换成 widget，区间要先记进 opaque，高亮的 `==` 才知道不能
   // 跨过去配对。入队的先后不要紧，组装前统一排序。
   const widgetMath: { from: number; to: number }[] = []

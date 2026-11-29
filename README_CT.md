@@ -173,6 +173,12 @@ wsl -d Ubuntu-24.04 -- bash build-tools/wsl-build.sh all
 
 内置 `LXGW WenKai`（Light / Regular / Medium 完整字库）、`Literata`（可变正斜体）与 `JetBrains Mono`（可变正斜体）的 WOFF2 字体文件，三平台离线可用：字体选择器下拉置顶展示并标注「内置」标签；羊皮纸主题默认同步应用到正文与界面外壳（顶栏、文件面板、大纲与弹窗），其他主题保持原有无衬线风格并补齐中文兜底。
 
+## 图片上传写回与全形态图片、SVG、Mermaid 渲染（v2.7.29）
+
+- **上传写回与多场景兼容**：主进程上传改用 `net.fetch`（走系统代理）并修复 `Uint8Array` 载荷校验与多图床返回解析；上传完成后自动把链接写回原文并推进光标使网络图立即渲染，支持源码模式与后台标签页写回、取消清理占位符、空 MIME 图片识别及网页粘贴 URL 实体解码。
+- **网络图片容错渲染**：统一挂载 `no-referrer` 与主进程 `image:fetch-remote` 兜底通道（支持无 Referer、魔数 MIME 嗅探、瞬态 404/5xx 重试），导出与信息卡自动还原原 URL。
+- **全语法图片、SVG 与 Mermaid**：支持带括号 URL、单/双引号标题、引用式图片、HTML 容器内 `<img>` 解析与 Windows 盘符路径；修复无宽高或百分比宽高 SVG 塌缩为 `0×0` 与无属性 `<svg>` 消失问题；Mermaid 统一支持大小写围栏、波浪线、列表/引用块嵌套与同长度重绘（`npm run verify:image-render` 20 条验收）。
+
 ## 图片工作流
 
 ### 插入方式
@@ -287,6 +293,7 @@ src/main/image-upload.ts        图床上传 + 本地副本（主进程，零新
 src/renderer/app-menu.ts        标题栏模块菜单（Windows，六个模块，与原生菜单对齐）
 src/renderer/editor/search-panel.ts  检索面板（查找三件套 + F3 / G 家族）
 src/renderer/editor/image-input.ts   粘贴/拖拽接管、占位符两阶段插入、文件链接
+src/renderer/editor/image-render.ts  网络图片 no-referrer、主进程兜底与 SVG 零宽保护
 src/renderer/editor/image-info.ts    图片信息卡
 src/renderer/editor/table-ops.ts     表格模型、行列操作、渲染态单元格编辑、列宽拖拽
 src/renderer/editor/cell-inline.ts   单元格行内渲染 + 「显示文字 ↔ 源码」的映射与结算（2.7.23）
@@ -316,4 +323,4 @@ src/renderer/preferences.ts     偏好设置弹窗（按功能分区）
 13. **表格带格式的格子**（2.7.23）：点进 `**加粗**` 的格子再点别处，格式还在；在加粗里补字、删掉整个加粗词，源码相应变化且没有多余的 `****`
 14. **平台齐全度**（2.7.24）：Windows 上六个模块逐个点开过一遍；`Alt` 唤出的原生菜单栏观感不变；真 mac 包上偏好设置的快捷键显示 `Cmd`、`Cmd+G` / `Cmd+Shift+G` / `Cmd+Shift+F` 生效、帮助→关于 是系统关于面板
 15. **更新与启动**（2.7.25）：装好正式包后，等下一个版本发布时人工点一次 帮助→检查更新… 走完整链路（发现 → 自动下载 → 进度 → 重启安装 → 进新版）；三种启动模式各重启一次看观感（欢迎卡的最近文档、恢复会话的标签页顺序）
-16. 回归（一条一条跑，不要并行）：`verify:markdown`、`verify:source-mode`（198）、`verify:list`（43）、`verify:themes`、`verify:table-ops`（60）、`verify:syntax`（198）、`verify:reveal-search`（81）、`verify:commands`（26）、`verify:table-cells`（60）、`verify:image-menu`（24）、`verify:keybindings`（27）、`verify:outline`、`verify:math-click`、`verify:menu-parity`（44）、`verify:startup-updates`（28）
+16. 回归（一条一条跑，不要并行）：`verify:markdown`、`verify:source-mode`（198）、`verify:list`（43）、`verify:themes`、`verify:table-ops`（60）、`verify:syntax`（198）、`verify:reveal-search`（81）、`verify:commands`（26）、`verify:table-cells`（60）、`verify:image-menu`（24）、`verify:image-render`（20）、`verify:keybindings`（27）、`verify:outline`、`verify:math-click`、`verify:menu-parity`（44）、`verify:startup-updates`（28）

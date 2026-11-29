@@ -14,8 +14,8 @@ const BLOCKED_TAGS = new Set([
   'noscript', 'object', 'script', 'select', 'style', 'template', 'textarea', 'video',
 ])
 
-/** `style` 里放行的属性。其余（position/z-index/transform 等）一律丢掉。 */
-const SAFE_STYLE_PROPERTY = /^(?:text-align|color|background|background-color|font|font-size|font-family|font-weight|font-style|line-height|letter-spacing|margin|margin-(?:top|right|bottom|left)|padding|padding-(?:top|right|bottom|left)|border|border-(?:top|right|bottom|left|width|style|color|radius)|border-radius|width|height|max-width|max-height|min-width|min-height|vertical-align|display|float|list-style|opacity|white-space|text-decoration|text-indent)$/i
+/** `style` 里放行的属性。其余（position/z-index 等）一律丢掉。 */
+const SAFE_STYLE_PROPERTY = /^(?:text-align|color|background|background-color|font|font-size|font-family|font-weight|font-style|line-height|letter-spacing|margin|margin-(?:top|right|bottom|left)|padding|padding-(?:top|right|bottom|left)|border|border-(?:top|right|bottom|left|width|style|color|radius)|border-radius|width|height|max-width|max-height|min-width|min-height|vertical-align|display|float|list-style|opacity|white-space|text-decoration|text-indent|fill|fill-opacity|fill-rule|stroke|stroke-width|stroke-opacity|stroke-dasharray|stroke-dashoffset|stroke-linecap|stroke-linejoin|stroke-miterlimit|clip-rule|stop-color|stop-opacity|text-anchor|dominant-baseline|alignment-baseline|vector-effect|shape-rendering|paint-order|rx|ry|transform|transform-origin|visibility)$/i
 
 /** 地址类属性里不许出现的协议。 */
 const DANGEROUS_URL = /^\s*(?:javascript|vbscript|data:text\/html)/i
@@ -24,7 +24,15 @@ export function cleanStyle(value: string): string {
   return value
     .split(';')
     .map((part) => part.trim())
-    .filter((part) => part !== '' && SAFE_STYLE_PROPERTY.test(part.split(':')[0]?.trim() ?? ''))
+    .filter((part) => {
+      if (part === '') return false
+      const colon = part.indexOf(':')
+      if (colon <= 0) return false
+      const prop = part.slice(0, colon).trim()
+      const val = part.slice(colon + 1)
+      if (!SAFE_STYLE_PROPERTY.test(prop)) return false
+      return !/url\s*\(|expression\s*\(|javascript:/i.test(val)
+    })
     .join('; ')
 }
 
