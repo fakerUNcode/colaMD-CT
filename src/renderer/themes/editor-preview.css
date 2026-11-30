@@ -492,15 +492,35 @@
   height: auto;
 }
 
+.cm-content .cm-md-html [align="center"] { text-align: center; }
+.cm-content .cm-md-html [align="right"] { text-align: right; }
+.cm-content .cm-md-html [align="left"] { text-align: left; }
+
 /* ======= 图片 ======= */
 
 /*
  * 图片按文件里写的位置就地画出来。地址在画图那一刻按文档自己的 file:// URL 解析，
  * 文件里那串相对路径一个字符都不改（改了就等于保存时动用户的文件）。
  */
+.cm-content .cm-line.cm-md-image-line {
+  text-align: var(--colamd-img-default-align, left);
+}
+
+.cm-content .cm-line.cm-md-image-align-left { text-align: left; }
+.cm-content .cm-line.cm-md-image-align-center { text-align: center; }
+.cm-content .cm-line.cm-md-image-align-right { text-align: right; }
+
+.cm-content .cm-line.cm-md-image-line-overflow {
+  overflow-x: auto;
+}
+
 .cm-content .cm-md-image {
   display: inline-block;
   max-width: 100%;
+}
+
+.cm-content .cm-md-image.cm-md-image-oversize {
+  max-width: none;
 }
 
 .cm-content .cm-md-image img {
@@ -508,6 +528,17 @@
   height: auto;
   border-radius: 4px;
   vertical-align: bottom;
+  opacity: var(--colamd-img-default-opacity, 1);
+}
+
+.cm-content .cm-md-image.cm-md-image-oversize img {
+  max-width: none;
+}
+
+/* 浅色/羊皮纸主题白底融合：深色主题自动回退为 normal，避免浅底图变黑看不清 */
+body.colamd-img-blend-light:not(.theme-dark):not(.theme-solarized-dark):not(.theme-nord):not(.theme-gruvbox):not(.theme-dracula):not(.theme-midnight) .cm-content .cm-md-image:not(.cm-md-image-blend-normal) img,
+body:not(.theme-dark):not(.theme-solarized-dark):not(.theme-nord):not(.theme-gruvbox):not(.theme-dracula):not(.theme-midnight) .cm-content .cm-md-image.cm-md-image-blend-multiply img {
+  mix-blend-mode: multiply;
 }
 
 /* 加载不出来就把源码放回去：宁可难看，不吞用户的字 */

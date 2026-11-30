@@ -34,7 +34,7 @@ import {
   renderCell, mathElement, decodeEntity, resolveImageSrc, parseHtmlTag, HTML_SEMANTIC, HTML_VOID, noteCellOffset,
   type CellSearchSpan,
 } from './cell-inline'
-import { IMG_TAG_RE, imgAttr, parseMarkdownImage } from '../../shared/image-syntax'
+import { IMG_TAG_RE, imageSource, parseMarkdownImage, type ImageAlign, type ImageBlend } from '../../shared/image-syntax'
 import { footnoteDefinitions, footnoteNumbers, FOOTNOTE_REF_RE } from './footnotes'
 import { isChinese } from '../ui-language'
 import { attachColumnResize, applyPendingCellFocus } from './table-ops'
@@ -346,22 +346,36 @@ class ImageWidget extends WidgetType {
     readonly source: string,
     readonly from: number,
     readonly to: number,
-    /** `<img width>` 里的显式宽度（像素）；0 = 按图片自身大小。 */
+    /** `<img width>` 里的显式宽度（像素）；0 = 未设。 */
     readonly width = 0,
-    /** 源码是 `<img>` 标签（缩放过的图片），不是 `![]()`。 */
+    /** 源码是 `<img>` 标签，不是 `![]()`。 */
     readonly html = false,
+    /** `<img width="XX%">` 里的显式百分比宽度；0 = 未设。 */
+    readonly widthPercent = 0,
+    readonly align: ImageAlign | null = null,
+    readonly opacity: number | null = null,
+    readonly blend: ImageBlend | null = null,
+    readonly standalone = false,
   ) {
     super()
   }
 
   eq(other: ImageWidget): boolean {
     return other.src === this.src && other.alt === this.alt && other.from === this.from && other.to === this.to
-      && other.width === this.width && other.html === this.html
+      && other.width === this.width && other.html === this.html && other.widthPercent === this.widthPercent
+      && other.align === this.align && other.opacity === this.opacity && other.blend === this.blend
+      && other.standalone === this.standalone
   }
 
   toDOM(): HTMLElement {
     const wrap = document.createElement('span')
-    wrap.className = this.html ? 'cm-md-image cm-md-image-html' : 'cm-md-image'
+    const classes = ['cm-md-image']
+    if (this.html) classes.push('cm-md-image-html')
+    if (this.standalone) classes.push('cm-md-image-standalone')
+    if (this.widthPercent > 100) classes.push('cm-md-image-oversize')
+    if (this.blend === 'multiply') classes.push('cm-md-image-blend-multiply')
+    else if (this.blend === 'normal') classes.push('cm-md-image-blend-normal')
+    wrap.className = classes.join(' ')
     withSourceRange(wrap, this.from, this.to)
     if (this.src.startsWith('colamd-ct:uploading-')) {
       wrap.classList.add('cm-md-image-uploading')
@@ -370,18 +384,33 @@ class ImageWidget extends WidgetType {
     }
     const img = document.createElement('img')
     img.alt = this.alt
-    if (this.width > 0) img.setAttribute('width', String(this.width))
+    if (this.widthPercent > 0) {
+      wrap.style.width = `${this.widthPercent}%`
+      img.style.width = '100%'
+      if (this.widthPercent > 100) {
+        wrap.style.maxWidth = 'none'
+        img.style.maxWidth = 'none'
+      }
+    } else if (this.width > 0) {
+      img.setAttribute('width', String(this.width))
+    }
+    if (this.opacity !== null && this.opacity < 1) {
+      img.style.opacity = String(this.opacity)
+    }
+    wrap.appendChild(img)
     attachImageLoading(img, this.src, {
       onLoad: () => {
         remeasureAfterDraw()
       },
       onFinalError: () => {
         wrap.classList.add('cm-md-image-failed')
+        wrap.style.width = ''
+        wrap.style.maxWidth = ''
+        delete wrap.dataset.autoSvgWidth
         wrap.textContent = this.source
         remeasureAfterDraw()
       },
     })
-    wrap.appendChild(img)
     return wrap
   }
 }
@@ -1575,22 +1604,58 @@ function collectImages(
   const base = state.field(documentFileUrlField, false) ?? documentFileUrl
   let defs: Map<string, string> | null = null
   const definitions = (): Map<string, string> => (defs ??= linkReferenceDefinitions(state, front))
-  const push = (from: number, to: number, src: string, alt: string, width: number, html: boolean): boolean => {
+  const push = (
+    from: number,
+    to: number,
+    src: string,
+    alt: string,
+    opts: {
+      width?: number
+      widthPercent?: number
+      align?: ImageAlign | null
+      opacity?: number | null
+      blend?: ImageBlend | null
+      html: boolean
+    },
+  ): boolean => {
     occupy?.push({ from, to })
     opaque?.push({ from, to })
     // 光标在图片源码的开头就退回源码：改路径就是改文字（见 constructRevealed）；
     // 查找的当前项落在图片源码里时也退回源码——画出来的图里没有这段文字可高亮
     if (within(state, from, to - 1) || searchCurrentIn(state, from, to)) return false
     const source = state.doc.sliceString(from, to)
+    const line = state.doc.lineAt(from)
+    const standalone = line.text.trim() === source.trim()
+    if (standalone) {
+      const lineClasses = ['cm-md-image-line']
+      if (opts.align) lineClasses.push(`cm-md-image-align-${opts.align}`)
+      if ((opts.widthPercent ?? 0) > 100) lineClasses.push('cm-md-image-line-overflow')
+      ranges.push({ from: line.from, to: line.from, deco: BLOCK(lineClasses.join(' ')) })
+    }
     ranges.push({
       from,
       to,
-      deco: Decoration.replace({ widget: new ImageWidget(resolveImageSrc(src, base), alt, source, from, to, width, html) }),
+      deco: Decoration.replace({
+        widget: new ImageWidget(
+          resolveImageSrc(src, base),
+          alt,
+          source,
+          from,
+          to,
+          opts.width ?? 0,
+          opts.html,
+          opts.widthPercent ?? 0,
+          opts.align ?? null,
+          opts.opacity ?? null,
+          opts.blend ?? null,
+          standalone,
+        ),
+      }),
     })
     return false
   }
   iterateContent(state, front, (node) => {
-    // ColaMD CT（2026-11-24）：`<img …>` 标签也是图片。缩放过的图片是这个写法（见
+    // ColaMD CT（2026-11-24）：`<img …>` 标签也是图片。缩放/对齐过的图片是这个写法（见
     // shared/image-syntax）；以前它被当成普通行内 HTML，相对路径不按文档地址解析，
     // 本地图片整个显示不出来。
     if (node.name === 'HTMLTag' || node.name === 'HTMLBlock') {
@@ -1599,14 +1664,22 @@ function collectImages(
       const tag = raw.trim()
       const from = node.from + raw.length - raw.trimStart().length
       const to = from + tag.length
-      const width = Number.parseInt(imgAttr(tag, 'width') ?? '', 10)
+      const parsedImg = imageSource(tag)
+      if (!parsedImg) return
       extras?.push({ from, to })
-      return push(from, to, imgAttr(tag, 'src') ?? '', imgAttr(tag, 'alt') ?? '', width > 0 ? width : 0, true)
+      return push(from, to, parsedImg.src, parsedImg.alt, {
+        width: parsedImg.width ?? 0,
+        widthPercent: parsedImg.widthPercent ?? 0,
+        align: parsedImg.align ?? null,
+        opacity: parsedImg.opacity ?? null,
+        blend: parsedImg.blend ?? null,
+        html: true,
+      })
     }
     if (node.name !== 'Image') return
     const source = state.doc.sliceString(node.from, node.to)
     const parsed = parseMarkdownImage(source)
-    if (parsed) return push(node.from, node.to, parsed.src, parsed.alt, 0, false)
+    if (parsed) return push(node.from, node.to, parsed.src, parsed.alt, { html: false })
 
     // 引用式图片：`![alt][id]` / `![alt][]` / `![alt]`
     const label = node.node.getChild('LinkLabel')
@@ -1618,7 +1691,7 @@ function collectImages(
     const refKey = normalizeLinkLabel(rawLabel || alt)
     const defined = refKey ? definitions().get(refKey) : undefined
     if (!defined) return false
-    return push(node.from, node.to, defined, alt, 0, false)
+    return push(node.from, node.to, defined, alt, { html: false })
   })
 }
 

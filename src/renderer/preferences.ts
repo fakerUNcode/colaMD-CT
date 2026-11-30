@@ -501,6 +501,63 @@ export async function showPreferences(): Promise<void> {
     patternHint.className = 'colamd-pref-hint'
     patternHint.textContent = t.patternHint
     patternRow.append(patternInput, patternHint)
+
+    const displayBody = sectionCard(
+      panes.image,
+      zh ? '显示与主题适配（默认）' : 'Display & Theme Adaptation (Default)',
+      zh ? '仅影响渲染显示，不改动 Markdown 文件内容；单张图片可点击单独设置。' : 'Affects rendering only without modifying .md bytes; click any image to override.',
+    )
+    const applyDisplayPatch = (patch: Partial<ImageSettings>): void => {
+      Object.assign(image, patch)
+      void window.electronAPI?.updateSettings({ image: { ...patch } })
+    }
+    const defaultAlignRow = rowOf(displayBody, zh ? '默认对齐方式' : 'Default alignment')
+    const defaultAlignSel = selectOf(
+      [['left', zh ? '左对齐' : 'Left'], ['center', zh ? '居中' : 'Center'], ['right', zh ? '右对齐' : 'Right']],
+      image.defaultAlign ?? 'left',
+    )
+    defaultAlignSel.addEventListener('change', () => {
+      applyDisplayPatch({ defaultAlign: defaultAlignSel.value as ImageSettings['defaultAlign'] })
+    })
+    defaultAlignRow.appendChild(defaultAlignSel)
+
+    const defaultOpacityRow = document.createElement('div')
+    defaultOpacityRow.className = 'colamd-slider-row'
+    const defaultOpacityHead = document.createElement('div')
+    defaultOpacityHead.className = 'colamd-slider-head'
+    const defaultOpacityLabel = document.createElement('label')
+    defaultOpacityLabel.textContent = zh ? '默认透明度' : 'Default opacity'
+    const defaultOpacityValue = document.createElement('span')
+    defaultOpacityValue.className = 'colamd-slider-value'
+    const initialOpacity = Math.min(100, Math.max(40, Math.round(image.defaultOpacity ?? 100)))
+    defaultOpacityValue.textContent = `${initialOpacity}%`
+    defaultOpacityHead.append(defaultOpacityLabel, defaultOpacityValue)
+    const defaultOpacitySlider = document.createElement('input')
+    defaultOpacitySlider.type = 'range'
+    defaultOpacitySlider.className = 'colamd-slider'
+    defaultOpacitySlider.min = '40'
+    defaultOpacitySlider.max = '100'
+    defaultOpacitySlider.step = '1'
+    defaultOpacitySlider.value = String(initialOpacity)
+    defaultOpacitySlider.addEventListener('input', () => {
+      const val = Math.min(100, Math.max(40, Math.round(Number(defaultOpacitySlider.value))))
+      defaultOpacityValue.textContent = `${val}%`
+      document.documentElement.style.setProperty('--colamd-img-default-opacity', String(val >= 100 ? 1 : Number((val / 100).toFixed(2))))
+    })
+    defaultOpacitySlider.addEventListener('change', () => {
+      const val = Math.min(100, Math.max(40, Math.round(Number(defaultOpacitySlider.value))))
+      applyDisplayPatch({ defaultOpacity: val })
+    })
+    defaultOpacityRow.append(defaultOpacityHead, defaultOpacitySlider)
+    displayBody.appendChild(defaultOpacityRow)
+
+    toggleOf(
+      displayBody,
+      zh ? '浅色/羊皮纸主题自动白底融合' : 'Blend white background on light themes',
+      zh ? '启用正片叠底（multiply）使白底示意图融入纸色背景；切到深色主题时自动停用。' : 'Uses multiply blend on light/sepia themes; automatically disabled in dark themes.',
+      Boolean(image.blendLightBackground),
+      (next) => applyDisplayPatch({ blendLightBackground: next }),
+    )
   }
 
   // ════════ 分区四：表格（即时生效） ════════

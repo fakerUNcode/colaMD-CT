@@ -23,7 +23,7 @@ import {
   WidthType,
   type ParagraphChild,
 } from 'docx'
-import { IMG_TAG_RE, imgAttr } from '../shared/image-syntax'
+import { IMG_TAG_RE, imageSource, type ImageAlign } from '../shared/image-syntax'
 
 interface MarkdownNode {
   type: string
@@ -35,6 +35,10 @@ interface MarkdownNode {
   alt?: string
   /** `<img width>` 里的显式宽度（像素）。 */
   width?: number
+  /** `<img width="XX%">` 里的百分比宽度。 */
+  widthPercent?: number
+  /** 独立行图片对齐方式。 */
+  align?: ImageAlign
   children?: MarkdownNode[]
 }
 
@@ -141,13 +145,15 @@ function imagePath(url: string, sourcePath: string | null): string | null {
 /** 一个 `<img …>` 标签的图片节点；不是图片标签返回 null。 */
 function htmlImage(value: string | undefined): MarkdownNode | null {
   if (!value || !IMG_TAG_RE.test(value.trim())) return null
-  const tag = value.trim()
-  const width = Number.parseInt(imgAttr(tag, 'width') ?? '', 10)
+  const info = imageSource(value.trim())
+  if (!info) return null
   return {
     type: 'image',
-    url: imgAttr(tag, 'src') ?? undefined,
-    alt: imgAttr(tag, 'alt') ?? undefined,
-    ...(width > 0 ? { width } : {}),
+    url: info.src || undefined,
+    alt: info.alt || undefined,
+    ...(info.width !== undefined ? { width: info.width } : {}),
+    ...(info.widthPercent !== undefined ? { widthPercent: info.widthPercent } : {}),
+    ...(info.align !== undefined ? { align: info.align } : {}),
   }
 }
 
@@ -162,10 +168,22 @@ function imageParagraph(node: MarkdownNode, sourcePath: string | null, images: R
   if (!image || image.isEmpty()) return new Paragraph({ children: [new TextRun({ text: node.alt ? `[${node.alt}]` : '[image]', italics: true })] })
 
   const size = image.getSize()
-  // 缩放过的图片（`<img width>`）按写进文件的宽度出，高度跟着等比；仍不许超出页面
-  const wanted = node.width && node.width > 0 ? node.width : size.width
+  // 缩放过的图片（`<img width>` 或百分比）按写进文件的宽度出，高度跟着等比；仍不许超出页面
+  const wanted = node.width && node.width > 0
+    ? node.width
+    : node.widthPercent && node.widthPercent > 0
+      ? Math.round(560 * Math.min(node.widthPercent, 100) / 100)
+      : size.width
   const scale = Math.min(wanted / size.width, 560 / size.width, 420 / size.height)
+  const alignment = node.align === 'center'
+    ? AlignmentType.CENTER
+    : node.align === 'right'
+      ? AlignmentType.RIGHT
+      : node.align === 'left'
+        ? AlignmentType.LEFT
+        : undefined
   return new Paragraph({
+    ...(alignment ? { alignment } : {}),
     children: [new ImageRun({
       type: 'png',
       data: image.toPNG(),

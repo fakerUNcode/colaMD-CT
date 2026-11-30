@@ -140,6 +140,24 @@
   height: auto;
 }
 
+.colamd-document img[data-align="center"] {
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.colamd-document img[data-align="right"] {
+  display: block;
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.colamd-document img[data-align="left"] {
+  display: block;
+  margin-left: 0;
+  margin-right: auto;
+}
+
 .colamd-document sup {
   font-size: 0.75em;
   vertical-align: super;

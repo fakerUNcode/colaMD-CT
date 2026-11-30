@@ -3,6 +3,8 @@
 // 放在 shared：主进程（settings.ts 的存取）和渲染端（偏好设置弹窗的表单）
 // 都要认这份结构，谁也不许各自漂移。
 
+import type { ImageAlign } from './image-syntax'
+
 export type ImageInsertBehavior = 'ask' | 'upload' | 'copy' | 'reference'
 export type ImageUploadProvider = 'picgo' | 'github' | 'smms' | 'custom'
 
@@ -16,6 +18,12 @@ export interface ImageSettings {
   copyDir: string
   /** 落盘文件名模板：{name} 原名、{hash} 内容哈希前 8 位、{date} yyyyMMdd。 */
   namePattern: string
+  /** 全局默认对齐方式（仅作用于独立行且未单独指定对齐的图片）。 */
+  defaultAlign: ImageAlign
+  /** 全局默认透明度（40–100，仅作用于未单独指定透明度的图片）。 */
+  defaultOpacity: number
+  /** 浅色/羊皮纸主题下自动开启白底融合（mix-blend-mode: multiply）。 */
+  blendLightBackground: boolean
   picgo: { url: string }
   github: {
     token: string

@@ -2208,13 +2208,25 @@ async function init(): Promise<void> {
       }) })
     }
   }
+  const applyImageDisplaySettings = (settings: AppSettings): void => {
+    const img = settings.image
+    const align = img?.defaultAlign === 'center' || img?.defaultAlign === 'right' ? img.defaultAlign : 'left'
+    const opacityPct = typeof img?.defaultOpacity === 'number' && Number.isFinite(img.defaultOpacity)
+      ? Math.min(100, Math.max(40, Math.round(img.defaultOpacity)))
+      : 100
+    document.documentElement.style.setProperty('--colamd-img-default-align', align)
+    document.documentElement.style.setProperty('--colamd-img-default-opacity', opacityPct >= 100 ? '1' : String(Number((opacityPct / 100).toFixed(2))))
+    document.body.classList.toggle('colamd-img-blend-light', Boolean(img?.blendLightBackground))
+  }
   try {
     const bootSettings = await api.getSettings()
     applyDialectSettings(bootSettings)
+    applyImageDisplaySettings(bootSettings)
   } catch { /* 设置读不到就按默认方言 */ }
   api.onSettingsChanged((settings) => {
     applyKeybindings(mergeAccelerators(settings.keybindings))
     applyDialectSettings(settings)
+    applyImageDisplaySettings(settings)
   })
   api.onTableMenuAction((action) => {
     const view = getEditorView()
@@ -2494,7 +2506,8 @@ async function init(): Promise<void> {
     '2.7.26': { zh: '支持滑块调节字体大小与粗细', en: 'font size & weight sliders' },
     '2.7.27': { zh: '优化羊皮纸主题中英与代码字体', en: 'improved Sepia theme fonts' },
     '2.7.28': { zh: '内置霞鹜文楷等开源字体，羊皮纸界面同步', en: 'bundled LXGW WenKai/Literata/JetBrains Mono fonts' },
-    '2.7.29': { zh: '修复图片上传链接写回与图片、SVG、Mermaid 渲染', en: 'fixed image upload link insertion & image/SVG/Mermaid rendering' }
+    '2.7.29': { zh: '修复图片上传链接写回与图片、SVG、Mermaid 渲染', en: 'fixed image upload link insertion & image/SVG/Mermaid rendering' },
+    '2.7.30': { zh: '图片位置/无极大小(10%–1000%)/透明度与主题融合调节，修复 macOS 重启更新', en: 'image align/stepless scale(10%–1000%)/opacity/blend & macOS restart-to-update fix' }
   }
   let updateDownloaded = false
   function showUpdateBanner(version: string): void {
@@ -2533,17 +2546,29 @@ async function init(): Promise<void> {
   })
 
   updateBannerActionEl().addEventListener('click', async () => {
+    const zh = isChinese()
     if (updateDownloaded) {
-      await api.installUpdate()
+      updateBannerActionEl().textContent = zh ? '正在准备更新…' : 'Preparing…'
+      updateBannerActionEl().disabled = true
+      try {
+        const res = await api.installUpdate()
+        if (!res?.ok) {
+          updateBannerActionEl().textContent = zh ? '重启安装' : 'Restart'
+          updateBannerActionEl().disabled = false
+        }
+      } catch {
+        updateBannerActionEl().textContent = zh ? '重启安装' : 'Restart'
+        updateBannerActionEl().disabled = false
+      }
     } else {
-      updateBannerActionEl().textContent = isChinese() ? '下载中…' : 'Downloading…'
+      updateBannerActionEl().textContent = zh ? '下载中…' : 'Downloading…'
       updateBannerActionEl().disabled = true
       try {
         await api.downloadUpdate()
       } catch {
         // The 'update-error' event may already have reset the label; this
         // catch covers the path where the IPC call itself rejects.
-        updateBannerActionEl().textContent = isChinese() ? '下载失败，点击重试' : 'Failed, retry'
+        updateBannerActionEl().textContent = zh ? '下载失败，点击重试' : 'Failed, retry'
         updateBannerActionEl().disabled = false
       }
     }

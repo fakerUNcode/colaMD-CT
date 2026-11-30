@@ -2093,6 +2093,100 @@ body.presenting #editor .cm-content svg {
   font-size: 12px;
 }
 
+.colamd-image-info-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.colamd-image-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.colamd-image-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.colamd-image-control-label {
+  flex: none;
+  color: var(--text-secondary, var(--text-muted, var(--text-color)));
+  font-size: 12px;
+}
+
+.colamd-image-align-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.colamd-image-align-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary, var(--text-muted, var(--text-color)));
+  cursor: pointer;
+}
+
+.colamd-image-align-btn:hover:not(:disabled) {
+  color: var(--text-color);
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
+}
+
+.colamd-image-align-btn.active {
+  color: var(--link-color);
+  border-color: var(--link-color);
+  background: color-mix(in srgb, var(--link-color) 12%, transparent);
+}
+
+.colamd-image-align-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.colamd-image-slider-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-color);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.colamd-image-num-input {
+  width: 54px;
+  padding: 2px 5px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-color);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.colamd-image-num-input:focus {
+  outline: 1.5px solid var(--link-color);
+  border-color: var(--link-color);
+}
+
+.colamd-image-blend-toggle {
+  font-size: 12px;
+}
+
 .colamd-ask-modal {
   width: 380px;
 }

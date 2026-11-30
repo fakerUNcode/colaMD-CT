@@ -122,7 +122,7 @@ try {
   report.check('缩小：格子里的源码改写', (await docLine(8)) === '| <img src="img/big.png" alt="格" width="160"> |', JSON.stringify(await docLine(8)))
   const tableState = JSON.parse(await ev(`JSON.stringify({ tables: document.querySelectorAll('.cm-md-table-widget').length, w: Math.round(document.querySelector('.cm-md-table-widget td img').getBoundingClientRect().width) })`))
   report.check('表格保持渲染（没有退回源码），格内图片宽 160', tableState.tables === 1 && tableState.w === 160, JSON.stringify(tableState))
-  await press('KeyZ', 'z', 90, CTRL)
+  await press('KeyZ', 'z', 90, process.platform === 'darwin' ? 4 : CTRL)
   await sleep(350)
   report.check('撤销：格子里的图片回到原样', (await docLine(8)) === '| ![格](img/big.png) |', JSON.stringify(await docLine(8)))
 

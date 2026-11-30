@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, clipboard, screen, nativeTheme, nativeImage, net, ClipboardItem } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, clipboard, screen, nativeTheme, nativeImage, net, ClipboardItem, autoUpdater as electronAutoUpdater } from 'electron'
 import { execFile } from 'child_process'
 import { autoUpdater } from 'electron-updater'
 import { join, basename, dirname, extname, isAbsolute, resolve, relative, sep } from 'path'
@@ -8,6 +8,14 @@ import { watch, FSWatcher, existsSync, readdirSync, readFileSync, writeFileSync,
 import { resolveMarkdownLink } from './markdown-link'
 import { getSettings, updateSettings, getMergedAccelerators, type SettingsPatch } from './settings'
 import { ingestImage, pickImageFiles, fetchRemoteImage } from './image-upload'
+import {
+  checkMacAppInstallability,
+  hasMacDeveloperIdSignature,
+  launchMacReplaceHelper,
+  MacUpdateCanceledError,
+  prepareMacZipUpdate,
+  resolveMacAppBundlePath,
+} from './mac-updater'
 import { EDITOR_COMMANDS } from '../shared/commands'
 import type { ImageMenuRequest } from '../shared/image-syntax'
 
@@ -2482,6 +2490,10 @@ function updatePageWidthMenuChecks(): void {
 
 let manualUpdateCheck = false
 let updateDownloadRequested = false
+let downloadedUpdateFile: string | null = null
+let macSquirrelReady = false
+let macUseNativeZipUpdater = false
+let macSignatureCheck: Promise<void> | null = null
 
 // Update checks run once a day. The stamp lives beside the other preferences so
 // a restart does not buy a second check, and a window left open gets its check
@@ -2513,6 +2525,7 @@ function showUpdateMessage(options: Electron.MessageBoxOptions): Promise<Electro
 
 async function checkForUpdates(manual = false): Promise<void> {
   if (!app.isPackaged) return
+  if (macSignatureCheck) await macSignatureCheck
   // Once a day, not once a launch: the check is a request for a small manifest,
   // and five launches in a day meant five identical requests for the same answer
   // (2026-09-21). A manual check is the user asking now, and it restarts the day.
@@ -2543,7 +2556,28 @@ function setupAutoUpdater(): void {
   // 发现新版本就开始下（傻瓜式：不用等用户再点一次「更新」）；平时退出时若已
   // 下完则顺手装上。手动横幅上的「重试」按钮仍走 download-update。
   autoUpdater.autoDownload = true
-  autoUpdater.autoInstallOnAppQuit = true
+  if (process.platform === 'darwin') {
+    // macOS 无正式 Developer ID 签名时，Squirrel.Mac 会在验签环节静默失败；
+    // 先设为 false，确认有 Developer ID 签名再交给 Squirrel，否则走原生 zip 替换重启。
+    autoUpdater.autoInstallOnAppQuit = false
+    const appPath = resolveMacAppBundlePath(process.execPath)
+    macSignatureCheck = hasMacDeveloperIdSignature(appPath)
+      .then((signed) => {
+        if (signed) {
+          autoUpdater.autoInstallOnAppQuit = true
+          electronAutoUpdater.on('update-downloaded', () => {
+            macSquirrelReady = true
+          })
+        } else {
+          macUseNativeZipUpdater = true
+        }
+      })
+      .catch(() => {
+        macUseNativeZipUpdater = true
+      })
+  } else {
+    autoUpdater.autoInstallOnAppQuit = true
+  }
 
   const broadcast = broadcastToWindows
 
@@ -2569,6 +2603,8 @@ function setupAutoUpdater(): void {
   })
   autoUpdater.on('update-downloaded', (info) => {
     updateDownloadRequested = false
+    const file = (info as { downloadedFile?: unknown }).downloadedFile
+    downloadedUpdateFile = typeof file === 'string' && file.length > 0 ? file : null
     broadcast('update-downloaded', info.version)
   })
   autoUpdater.on('download-progress', (progress) => {
@@ -2613,15 +2649,91 @@ function broadcastToWindows(channel: string, value: string): void {
 
 ipcMain.handle('download-update', async () => {
   if (!app.isPackaged) return
+  if (macSignatureCheck) await macSignatureCheck
   updateDownloadRequested = true
   await autoUpdater.downloadUpdate()
 })
 
-ipcMain.handle('install-update', () => {
-  if (!app.isPackaged) return
-  // 静默装 + 装完自动启动（oneClick:false 的 assisted 安装器带 /S 装回原目录，
-  // 不再弹安装向导——「一键重启」就是字面意思）。
+ipcMain.handle('install-update', async () => {
+  if (!app.isPackaged) return { ok: false, error: 'Not packaged' }
+  if (macSignatureCheck) await macSignatureCheck
+
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue
+    const ok = await confirmWindowClose(win, getState(win))
+    if (!ok) return { ok: false, canceled: true }
+  }
+  const focused = getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+  if (focused) persistLastSession(getState(focused).tabFiles)
+
+  if (process.platform === 'darwin' && (!macSquirrelReady || macUseNativeZipUpdater)) {
+    const chinese = getPreferredCheatsheetLanguage() === 'zh'
+    if (!downloadedUpdateFile || !existsSync(downloadedUpdateFile)) {
+      const msg = chinese
+        ? '未找到已下载的更新安装包，请重新检查更新。'
+        : 'Downloaded update package was not found. Please check for updates again.'
+      await showUpdateMessage({
+        type: 'error',
+        buttons: [chinese ? '好' : 'OK'],
+        message: chinese ? '无法重启安装' : 'Cannot Install Update',
+        detail: msg,
+      })
+      return { ok: false, error: msg }
+    }
+    const appPath = resolveMacAppBundlePath(process.execPath)
+    const check = checkMacAppInstallability(appPath)
+    if (!check.ok || !appPath) {
+      const reason = !check.ok ? check.reason : 'invalid'
+      const detail = reason === 'translocated'
+        ? (chinese
+            ? '当前应用正运行在 macOS 安全隔离路径（App Translocation）下，无法直接原地更新。请先将「ColaMD CT.app」拖入「应用程序」文件夹后再运行，或点击下方按钮在访达中查看已下载的更新包。'
+            : 'ColaMD CT is running under macOS App Translocation and cannot update in place. Move ColaMD CT.app to Applications first, or reveal the downloaded update package in Finder.')
+        : (chinese
+            ? '当前应用位于只读磁盘映像或不可写位置，无法原地替换更新。请先将「ColaMD CT.app」拖入「应用程序」文件夹，或在访达中手动打开已下载的更新包。'
+            : 'ColaMD CT is running from a read-only volume and cannot be replaced in place. Move ColaMD CT.app to Applications, or open the downloaded update package in Finder.')
+      const { response } = await showUpdateMessage({
+        type: 'warning',
+        buttons: [chinese ? '在访达中显示安装包' : 'Reveal Update in Finder', chinese ? '取消' : 'Cancel'],
+        defaultId: 0,
+        cancelId: 1,
+        message: chinese ? '无法自动替换当前应用' : 'Cannot Replace App Automatically',
+        detail,
+      })
+      if (response === 0) shell.showItemInFolder(downloadedUpdateFile)
+      return { ok: false, canceled: true }
+    }
+    try {
+      const prepared = await prepareMacZipUpdate(downloadedUpdateFile, appPath)
+      await launchMacReplaceHelper({
+        pid: process.pid,
+        appPath,
+        newAppPath: prepared.newAppPath,
+        stagingDir: prepared.stagingDir,
+        needsAdmin: check.needsAdmin,
+      })
+      ;(autoUpdater as unknown as { closeServerIfExists?: () => void }).closeServerIfExists?.()
+      isQuitting = true
+      app.quit()
+      return { ok: true }
+    } catch (err) {
+      if (err instanceof MacUpdateCanceledError) {
+        return { ok: false, canceled: true }
+      }
+      const detail = err instanceof Error ? err.message : String(err)
+      await showUpdateMessage({
+        type: 'error',
+        buttons: [chinese ? '好' : 'OK'],
+        message: chinese ? '安装更新失败' : 'Failed to Install Update',
+        detail,
+      })
+      return { ok: false, error: detail }
+    }
+  }
+
+  // Windows / Linux / 已正式签名的 macOS：先放行退出守卫，再交给 electron-updater 重启安装
+  isQuitting = true
   autoUpdater.quitAndInstall(true, true)
+  return { ok: true }
 })
 
 // 验收专用：把 autoUpdater 的事件用同样的 channel 广播出去（无头环境没有真
@@ -2967,12 +3079,14 @@ ipcMain.handle('image-context-menu', (event, payload: ImageMenuRequest) => {
   const L = zh
     ? {
       zoomIn: '放大', zoomOut: '缩小', actualSize: '恢复原始大小',
+      align: '对齐方式', alignLeft: '左对齐', alignCenter: '居中', alignRight: '右对齐', resetDisplay: '还原图片默认样式',
       copyImage: '复制图片', copyPath: '复制图片地址', open: '打开图片', reveal: '在资源管理器中显示',
       saveAs: '图片另存为…', editSource: '编辑地址', info: '图片信息',
       copyFailed: '复制失败', copyFailedDetail: '这张图片读不出来，没法复制到剪贴板。', saveFailed: '另存失败',
     }
     : {
       zoomIn: 'Zoom In', zoomOut: 'Zoom Out', actualSize: 'Actual Size',
+      align: 'Alignment', alignLeft: 'Align Left', alignCenter: 'Align Center', alignRight: 'Align Right', resetDisplay: 'Reset Image Style',
       copyImage: 'Copy Image', copyPath: 'Copy Image Address', open: 'Open Image', reveal: 'Reveal in File Manager',
       saveAs: 'Save Image As…', editSource: 'Edit source', info: 'Image Info',
       copyFailed: 'Could not copy', copyFailedDetail: 'The image could not be read.', saveFailed: 'Could not save',
@@ -3029,6 +3143,15 @@ ipcMain.handle('image-context-menu', (event, payload: ImageMenuRequest) => {
     { label: L.zoomIn, enabled: payload.canZoomIn === true, click: send('zoomIn') },
     { label: L.zoomOut, enabled: payload.canZoomOut === true, click: send('zoomOut') },
     { label: L.actualSize, enabled: payload.canActualSize === true, click: send('actualSize') },
+    ...(payload.standalone ? [{
+      label: L.align,
+      submenu: [
+        { label: L.alignLeft, type: 'radio' as const, checked: payload.align === 'left', click: send('alignLeft') },
+        { label: L.alignCenter, type: 'radio' as const, checked: payload.align === 'center', click: send('alignCenter') },
+        { label: L.alignRight, type: 'radio' as const, checked: payload.align === 'right', click: send('alignRight') },
+      ],
+    }] : []),
+    ...(payload.canResetDisplay ? [{ label: L.resetDisplay, click: send('resetDisplay') }] : []),
     { type: 'separator' },
     { label: L.copyImage, click: copyImage },
     { label: L.copyPath, click: () => { void clipboard.writeText(payload.rawSrc) } },

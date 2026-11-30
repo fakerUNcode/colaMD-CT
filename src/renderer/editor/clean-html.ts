@@ -72,12 +72,31 @@ function isOrdered(line: HTMLElement): boolean {
   return !!mark && /^\s*\d+[.)]/.test(mark.textContent ?? '')
 }
 
-function serializeImg(img: HTMLImageElement): string {
+function serializeImg(img: HTMLImageElement, wrap?: HTMLElement): string {
   const original = img.dataset.originalSrc
-  if (!original) return img.outerHTML
   const clone = img.cloneNode(false) as HTMLImageElement
-  clone.setAttribute('src', original)
-  clone.removeAttribute('data-original-src')
+  if (original) {
+    clone.setAttribute('src', original)
+    clone.removeAttribute('data-original-src')
+  }
+  clone.removeAttribute('data-mime')
+  if (wrap) {
+    const wrapWidth = wrap.style.width
+    if (wrapWidth && wrapWidth.endsWith('%') && wrap.dataset.autoSvgWidth !== '1') {
+      clone.setAttribute('width', wrapWidth)
+      clone.style.removeProperty('width')
+    } else if (wrap.dataset.autoSvgWidth === '1') {
+      clone.style.removeProperty('width')
+    }
+    const line = wrap.closest('.cm-line')
+    if (line) {
+      if (line.classList.contains('cm-md-image-align-center')) clone.setAttribute('data-align', 'center')
+      else if (line.classList.contains('cm-md-image-align-right')) clone.setAttribute('data-align', 'right')
+      else if (line.classList.contains('cm-md-image-align-left')) clone.setAttribute('data-align', 'left')
+    }
+    if (wrap.classList.contains('cm-md-image-blend-multiply')) clone.style.mixBlendMode = 'multiply'
+    if (wrap.classList.contains('cm-md-image-oversize')) clone.style.maxWidth = 'none'
+  }
   return clone.outerHTML
 }
 
@@ -110,7 +129,7 @@ function inlineHTML(node: Node): string {
   if (classes.contains('cm-md-image')) {
     // 编辑器给图片套了一层定位用的 span，交出去的文档里只要那张图
     const img = node.querySelector('img')
-    return img ? serializeImg(img) : ''
+    return img ? serializeImg(img, node) : ''
   }
 
   for (const [className, tag] of Object.entries(INLINE_TAGS)) {

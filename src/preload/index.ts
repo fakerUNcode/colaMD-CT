@@ -103,7 +103,7 @@ export interface ElectronAPI {
   onUpdateProgress: (callback: (percent: number) => void) => void
   onUpdateError: (callback: () => void) => void
   downloadUpdate: () => Promise<void>
-  installUpdate: () => Promise<void>
+  installUpdate: () => Promise<{ ok: boolean; canceled?: boolean; error?: string }>
   reportDirty: (isDirty: boolean) => void
   reportRendererReady: () => void
   closeWindow: () => Promise<void>
