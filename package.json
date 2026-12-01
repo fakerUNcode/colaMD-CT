@@ -1,6 +1,6 @@
 {
   "name": "colamd-ct",
-  "version": "2.7.30",
+  "version": "2.7.31",
   "description": "ColaMD CT - ColaMD with Typora-grade image workflow, table editing and full keyboard shortcuts. Based on ColaMD (MIT) by marswave.ai.",
   "main": "dist/main/index.js",
   "author": {
@@ -50,7 +50,8 @@
     "verify:image-controls": "node scripts/verify-image-controls.mjs",
     "verify:mac-updater": "node scripts/verify-mac-updater.mjs",
     "verify:outline": "node scripts/verify-outline.mjs",
-    "verify:math-click": "node scripts/verify-math-click.mjs"
+    "verify:math-click": "node scripts/verify-math-click.mjs",
+    "verify:v2731": "node scripts/verify-v2731.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

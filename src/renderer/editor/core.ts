@@ -25,8 +25,10 @@ import { cursorColors } from './cursor-colors'
 export interface EditorOptions {
   /** 初始文本。就是文件的字节。 */
   doc?: string
-  /** 文档变化时回调，参数是当前完整文本。 */
+  /** 文档变化时回调，参数是当前完整文本（按需提供，避免每次按键触发全篇 doc.toString()）。 */
   onChange?: (markdown: string) => void
+  /** 文档变化时轻量回调，不提前生成整篇字符串。 */
+  onDocChanged?: () => void
   /** 是否可编辑（放映幻灯片时会锁住）。 */
   editable?: boolean
 }
@@ -67,32 +69,67 @@ export function getEditorHandle(): EditorHandle | null {
  * 范围从语法树上取，所以只覆盖眼下已经解析过的那一段；远处的任务项滚过去、被解析
  * 之后才变成原子，而光标本来也去不了没解析的地方，这个精度够用。
  */
+let lastAtomicTree: unknown = null
+let lastAtomicVpFrom = -1
+let lastAtomicVpTo = -1
+let lastAtomicSelFrom = -1
+let lastAtomicSelTo = -1
+let lastAtomicResult: RangeSet<Decoration> = Decoration.none
+
 const taskMarkerAtomicRanges = EditorView.atomicRanges.of((view) => {
-  const doc = view.state.doc
+  const state = view.state
+  const tree = syntaxTree(state)
+  const vp = view.viewport
+  const sel = state.selection.main
+  if (
+    tree === lastAtomicTree
+    && vp.from === lastAtomicVpFrom
+    && vp.to === lastAtomicVpTo
+    && sel.from === lastAtomicSelFrom
+    && sel.to === lastAtomicSelTo
+  ) {
+    return lastAtomicResult
+  }
+  const doc = state.doc
   const ranges: { from: number; to: number }[] = []
-  syntaxTree(view.state).iterate({
-    enter: (node) => {
-      if (node.name !== 'TaskMarker') return
-      const line = doc.lineAt(node.from)
-      // 行的前缀（`- ` / `* ` / `1. `）也算进来：光标停在 `-` 和 `[` 之间打字，
-      // 列表标记就没了；停在 `]` 和正文之间打字，`[x]` 后面不再跟空格，任务语法也拆了。
-      // 两种都是 `TaskMarker` 看着还在、下一帧就变回源码的那种怪事（#164）。
-      const prefix = doc.sliceString(line.from, node.from)
-      const quoteLen = /^(?:[ \t]*> ?)+/.exec(prefix)?.[0].length ?? 0
-      const listPart = prefix.slice(quoteLen)
-      const from = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+$/.test(listPart) ? line.from + quoteLen : node.from
-      const trailing = doc.sliceString(node.to, Math.min(node.to + 1, line.to)) === ' ' ? node.to + 1 : node.to
-      ranges.push({ from, to: trailing })
-    },
-  })
-  // 这个值不参与绘制，只借 Range 的形状把位置报上去。
-  return RangeSet.of(ranges.map((r) => ATOMIC_MARK.range(r.from, r.to)), true)
+  const collectIn = (from: number, to: number): void => {
+    tree.iterate({
+      from,
+      to,
+      enter: (node) => {
+        if (node.name !== 'TaskMarker') return
+        const line = doc.lineAt(node.from)
+        const prefix = doc.sliceString(line.from, node.from)
+        const quoteLen = /^(?:[ \t]*> ?)+/.exec(prefix)?.[0].length ?? 0
+        const listPart = prefix.slice(quoteLen)
+        const markFrom = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+$/.test(listPart) ? line.from + quoteLen : node.from
+        const trailing = doc.sliceString(node.to, Math.min(node.to + 1, line.to)) === ' ' ? node.to + 1 : node.to
+        ranges.push({ from: markFrom, to: trailing })
+      },
+    })
+  }
+  collectIn(vp.from, vp.to)
+  if (sel.from < vp.from || sel.to > vp.to) {
+    const l1 = doc.lineAt(sel.from).from
+    const l2 = doc.lineAt(sel.to).to
+    collectIn(l1, l2)
+  }
+  lastAtomicTree = tree
+  lastAtomicVpFrom = vp.from
+  lastAtomicVpTo = vp.to
+  lastAtomicSelFrom = sel.from
+  lastAtomicSelTo = sel.to
+  lastAtomicResult = ranges.length === 0
+    ? Decoration.none
+    : RangeSet.of(ranges.map((r) => ATOMIC_MARK.range(r.from, r.to)), true)
+  return lastAtomicResult
 })
 
 const ATOMIC_MARK = Decoration.replace({})
 
 export function createEditorCore(parent: HTMLElement, options: EditorOptions = {}): EditorHandle {
   const changeListener = options.onChange
+  const docChangedListener = options.onDocChanged
 
   const extension = [
     // 状态层：语言、高亮、撤销栈、缩进、快捷键（无 DOM，可进 harness）
@@ -141,10 +178,11 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
     // `- [ ]` 敲成 `- [x]` 之类的残骸（#164）。声明成原子区间后，光标一次跨过它。
     taskMarkerAtomicRanges,
     editableCompartment.of(EditorView.editable.of(options.editable ?? true)),
-    // 文档变化的唯一出口：把新文本交给外壳
+    // 文档变化的唯一出口：把变更通知外壳
     EditorView.updateListener.of((update) => {
-      if (update.docChanged && changeListener) {
-        changeListener(update.state.doc.toString())
+      if (update.docChanged) {
+        if (changeListener) changeListener(update.state.doc.toString())
+        if (docChangedListener) docChangedListener()
       }
     }),
   ]
@@ -177,7 +215,7 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
 
     appendText(text: string): void {
       const end = view.state.doc.length
-      const needsBreak = end > 0 && !view.state.doc.toString().endsWith('\n')
+      const needsBreak = end > 0 && view.state.doc.sliceString(end - 1, end) !== '\n'
       view.dispatch({
         changes: { from: end, insert: (needsBreak ? '\n' : '') + text },
         selection: { anchor: end + (needsBreak ? 1 : 0) + text.length },

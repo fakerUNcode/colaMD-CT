@@ -11,7 +11,8 @@
 // 撑出来而不是 margin：margin 正是打印排版在分页处允许丢掉的东西，padding 又会把块自己
 // 的底色一起带走。
 
-import { PAGE_CLASS_PREFIX, PAGE_START_CLASS } from './editor/live-preview'
+import { PAGE_CLASS_PREFIX, PAGE_START_CLASS, setPageClassesEffect } from './editor/live-preview'
+import { getEditorView } from './editor/editor'
 import { deckPages } from './slideshow'
 import { renderWholeDocument, restoreViewport } from './print-layout'
 
@@ -115,6 +116,8 @@ export async function enterPrintLayout(): Promise<SlidesSheet | false> {
 
   // 摊平之后还要等 CodeMirror 把整篇渲染出来。页数和页高都要量在整篇上：
   // 不等这一步，长文档只有视口里那几页，后面的页根本不在 DOM 里（2026-09-26 报的）。
+  const view = getEditorView()
+  if (view) view.dispatch({ effects: setPageClassesEffect.of(true) })
   await renderWholeDocument()
 
   const deck = deckPages()
@@ -150,6 +153,8 @@ export async function enterPrintLayout(): Promise<SlidesSheet | false> {
 
 export function exitPrintLayout(): void {
   restoreViewport()
+  const view = getEditorView()
+  if (view) view.dispatch({ effects: setPageClassesEffect.of(false) })
   if (!sheetStyle) return
   sheetStyle.remove()
   sheetStyle = null

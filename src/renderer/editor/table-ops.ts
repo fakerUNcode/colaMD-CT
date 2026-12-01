@@ -16,7 +16,8 @@
 import { keymap, type EditorView } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
 import { Prec, type EditorState } from '@codemirror/state'
-import { commitCellSource } from './cell-inline'
+import { commitCellSource, renderCell, renderCellEditable, cellMapOf } from './cell-inline'
+import { dialectField, documentFileUrlField } from './live-preview'
 
 export type ColumnAlign = 'left' | 'center' | 'right' | 'default'
 
@@ -138,20 +139,18 @@ export interface TableRange {
 
 /** 光标所在处有没有被一个 Table 节点罩住（两端都算在内，与 isBlockActive 一致）。 */
 export function tableRangeAt(state: EditorState, pos: number): TableRange | null {
-  let found: TableRange | null = null
-  syntaxTree(state).iterate({
-    enter: (node) => {
-      if (found) return false
-      if (node.name !== 'Table') return
-      if (node.from <= pos && pos <= node.to) {
-        found = { from: node.from, to: node.to }
-        return false
+  const tree = syntaxTree(state)
+  const clamped = Math.min(Math.max(pos, 0), state.doc.length)
+  for (const side of [1, -1] as const) {
+    let node = tree.resolveInner(clamped, side) as ReturnType<typeof tree.resolveInner> | null
+    while (node) {
+      if (node.name === 'Table' && node.from <= clamped && clamped <= node.to) {
+        return { from: node.from, to: node.to }
       }
-      // 只往可能包含 pos 的子树走，剪掉完全不相关的分支
-      return node.from > pos || node.to < pos
-    },
-  })
-  return found
+      node = node.parent
+    }
+  }
+  return null
 }
 
 export interface CellLocation {
@@ -452,6 +451,9 @@ interface CellEdit {
   row: number
   col: number
   td: HTMLTableCellElement
+  base: string | null
+  inlineMath: boolean
+  looseEmphasis: boolean
 }
 
 let cellEdit: CellEdit | null = null
@@ -464,17 +466,140 @@ function tableCellAt(table: HTMLTableElement, row: number, col: number): HTMLTab
   return td instanceof HTMLTableCellElement ? td : null
 }
 
+/** 计算渲染态格子里某 DOM 落点在显示文字中的偏移，用于换算为显形后的源码偏移。 */
+function displayOffsetAtPoint(td: HTMLElement, point: Range): number {
+  let count = 0
+  let done = false
+  const walk = (node: Node): void => {
+    if (done) return
+    if (node === point.startContainer) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        count += point.startOffset
+        done = true
+        return
+      }
+      const limit = Math.min(point.startOffset, node.childNodes.length)
+      for (let i = 0; i < limit; i++) {
+        walk(node.childNodes[i])
+        if (done) return
+      }
+      done = true
+      return
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      count += (node as CharacterData).data.length
+      return
+    }
+    if (!(node instanceof Element)) return
+    if (
+      node.tagName === 'IMG'
+      || node.tagName === 'BR'
+      || node.classList.contains('cm-md-math')
+      || node.classList.contains('cm-md-html-inline')
+    ) {
+      if (node.contains(point.startContainer)) {
+        done = true
+        return
+      }
+      count += 1
+      return
+    }
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      walk(c)
+      if (done) return
+    }
+  }
+  walk(td)
+  return count
+}
+
+/** 在显形编辑态格子里按源码字符偏移落光标。 */
+function placeCaretAtSourceOffset(td: HTMLElement, targetOffset: number): boolean {
+  let acc = 0
+  let targetRange: Range | null = null
+  const walk = (node: Node): void => {
+    if (targetRange) return
+    if (node.nodeType === Node.TEXT_NODE) {
+      const len = (node as CharacterData).data.length
+      if (acc + len >= targetOffset) {
+        const range = document.createRange()
+        range.setStart(node, Math.max(0, Math.min(len, targetOffset - acc)))
+        range.collapse(true)
+        targetRange = range
+        return
+      }
+      acc += len
+      return
+    }
+    if (node instanceof HTMLElement && node.dataset.mdSource !== undefined) {
+      const len = node.dataset.mdSource.length
+      if (acc + len >= targetOffset && node.parentNode) {
+        const idx = Array.prototype.indexOf.call(node.parentNode.childNodes, node)
+        const range = document.createRange()
+        range.setStart(node.parentNode, targetOffset <= acc ? idx : idx + 1)
+        range.collapse(true)
+        targetRange = range
+        return
+      }
+      acc += len
+      return
+    }
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      walk(c)
+      if (targetRange) return
+    }
+  }
+  walk(td)
+  if (!targetRange) return false
+  const sel = window.getSelection()
+  sel?.removeAllRanges()
+  sel?.addRange(targetRange)
+  return true
+}
+
 function focusCell(view: EditorView, table: HTMLTableElement, row: number, col: number, click?: { x: number; y: number }): void {
   const td = tableCellAt(table, row, col)
   if (!td) return
+  const from = Number(table.dataset.sourceFrom)
+  const to = Number(table.dataset.sourceTo)
+  const base = view.state.field(documentFileUrlField, false) ?? null
+  const dialect = view.state.field(dialectField, false)
+  const inlineMath = dialect?.inlineMath ?? true
+  const looseEmphasis = dialect?.looseEmphasis ?? true
+
+  let sourceOffset: number | null = null
+  if (click && document.caretRangeFromPoint) {
+    const point = document.caretRangeFromPoint(click.x, click.y)
+    const oldMap = cellMapOf(td)
+    if (point && td.contains(point.startContainer) && oldMap && oldMap.spans.length > 0) {
+      const disp = displayOffsetAtPoint(td, point)
+      if (disp < oldMap.spans.length) {
+        sourceOffset = oldMap.spans[disp][0]
+      } else {
+        sourceOffset = oldMap.spans[oldMap.spans.length - 1][1]
+      }
+    }
+  }
+
+  const model = Number.isFinite(from) && Number.isFinite(to)
+    ? parseTableModel(view.state.doc.sliceString(from, to))
+    : null
+  const cellSource = model?.rows[row]?.[col]
+  if (cellSource !== undefined) {
+    renderCellEditable(td, cellSource, base, inlineMath, looseEmphasis)
+  }
+
   cellEdit = {
     view,
     table,
-    from: Number(table.dataset.sourceFrom),
-    to: Number(table.dataset.sourceTo),
+    from,
+    to,
     row,
     col,
     td,
+    base,
+    inlineMath,
+    looseEmphasis,
   }
   td.setAttribute('contenteditable', 'plaintext-only')
   td.classList.add('cm-md-cell-editing')
@@ -484,6 +609,9 @@ function focusCell(view: EditorView, table: HTMLTableElement, row: number, col: 
     td.addEventListener('blur', onCellBlur)
   }
   td.focus()
+  if (sourceOffset !== null && placeCaretAtSourceOffset(td, sourceOffset)) {
+    return
+  }
   const sel = window.getSelection()
   if (click && document.caretRangeFromPoint) {
     const point = document.caretRangeFromPoint(click.x, click.y)
@@ -506,32 +634,31 @@ function onCellBlur(this: HTMLTableCellElement): void {
   if (cellEdit && cellEdit.td === this) commitCellEdit(null)
 }
 
-/**
- * 结算当前格子：有改动就把整张表序列化写回缓冲区（光标落在表外，表格保持渲染）。
- * next 非空时聚焦下一格——有事务就等重建（pendingCellFocus），没事务直接在现有 DOM 上聚焦。
- *
- * 改动怎么算（2026-11-24 修重大 bug）：以前直接拿格子的 textContent 当新内容，可那是
- * **渲染后**的文字——`**加粗**` 在 DOM 里是 `<strong>加粗</strong>`，textContent 只剩
- * `加粗`。于是点进任何带格式的格子再点走，格式标记就被冲掉，而且写进了文件。现在由
- * cell-inline 的 commitCellSource 按「显示文字 ↔ 源码」的映射把改动落回去：没改一个字
- * 就返回 null（源码不动），改了也只动改动的那几个字，标记原样保留。
- */
 export function commitCellEdit(next: { row: number; col: number } | null): void {
   const edit = cellEdit
   if (!edit) return
   cellEdit = null
   edit.td.removeAttribute('contenteditable')
   edit.td.classList.remove('cm-md-cell-editing')
+  const wasRevealed = edit.td.dataset.ctRevealed === '1'
   const model = parseTableModel(edit.view.state.doc.sliceString(edit.from, edit.to))
   if (model && model.rows[edit.row]) {
     const before = model.rows[edit.row][edit.col]
     const text = commitCellSource(edit.td, before)
+    delete edit.td.dataset.ctRevealed
     if (text !== null && text !== before) {
       model.rows[edit.row][edit.col] = text
       if (next) pendingCellFocus = { view: edit.view, row: next.row, col: next.col }
       applyModel(edit.view, { from: edit.from, to: edit.to }, model, edit.row, edit.col)
       return // 重建后的 toDOM → applyPendingCellFocus（下一帧）接手
     }
+    if (wasRevealed) {
+      // 未改动任何字符：原地恢复干净的渲染态 DOM（收起显形的 Markdown 标记），不派发任何事务
+      edit.td.replaceChildren()
+      renderCell(edit.td, before, edit.base, edit.inlineMath, edit.looseEmphasis)
+    }
+  } else {
+    delete edit.td.dataset.ctRevealed
   }
   // 文本没变：不重建，直接在现有 DOM 上跳（此刻不在 CM 更新里，同步聚焦是安全的）
   if (next) focusCell(edit.view, edit.table, next.row, next.col)

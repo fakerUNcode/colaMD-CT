@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     copyDir: 'assets',
     namePattern: '{name}-{hash}',
     defaultAlign: 'left',
+    defaultScale: 100,
     defaultOpacity: 100,
     blendLightBackground: false,
     picgo: { url: 'http://127.0.0.1:36677/upload' },
@@ -86,6 +87,9 @@ function sanitizedImage(value: unknown): Partial<ImageSettings> {
   if (typeof source.namePattern === 'string' && source.namePattern.trim()) out.namePattern = source.namePattern.trim().slice(0, 100)
   const aligns: ImageAlign[] = ['left', 'center', 'right']
   if (typeof source.defaultAlign === 'string' && aligns.includes(source.defaultAlign as ImageAlign)) out.defaultAlign = source.defaultAlign as ImageAlign
+  if (typeof source.defaultScale === 'number' && Number.isFinite(source.defaultScale)) {
+    out.defaultScale = Math.min(1000, Math.max(10, Math.round(source.defaultScale)))
+  }
   if (typeof source.defaultOpacity === 'number' && Number.isFinite(source.defaultOpacity)) {
     out.defaultOpacity = Math.min(100, Math.max(40, Math.round(source.defaultOpacity)))
   }

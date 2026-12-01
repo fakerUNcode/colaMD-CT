@@ -1,12 +1,11 @@
 import { createEditor, focusEditor, getMarkdown, getEditorView, getEditorScroller, onEditorJumpPhase, setMarkdown, setEditorEditable, getEditorState, restoreEditorState, applyMarkdownStyle, runFormatCommand, jumpToLine, jumpToHeading, setCleanExport, setDocumentFileUrl, type FormatCommandId } from './editor/editor'
-import { markdownForWord } from './editor/mermaid-export'
 import { withDiagramZoomPaused } from './editor/mermaid-bridge'
 import { jumpToSourceLine, sourcePositionTop } from './editor/source-line'
 import { EditorView } from '@codemirror/view'
+import type { Text } from '@codemirror/state'
 import { undo, redo } from '@codemirror/commands'
 import { documentHTMLFrom } from './editor/clean-html'
-import { isPresenting, startSlideshow, stopSlideshow } from './slideshow'
-import { enterPrintLayout, exitPrintLayout } from './slides-export'
+import { renderOutlineInline } from './editor/cell-inline'
 import { enterPaperLayout, exitPaperLayout } from './print-layout'
 import { SearchPanel } from './editor/search-panel'
 import { applyTheme, loadSavedTheme } from './themes/theme-manager'
@@ -24,7 +23,6 @@ import {
 import { loadTableWidthsFor, runTableMenuAction, setRememberTableWidths, type TableAction } from './editor/table-ops'
 import { applyImageMenuAction } from './editor/image-info'
 import { primeDialect, setDialectEffect } from './editor/live-preview'
-import { showPreferences } from './preferences'
 import { setupAppMenu, bindModuleButtons, refreshCustomThemes, MENU_MODULES } from './app-menu'
 import { mergeAccelerators } from '../shared/commands'
 import type { AppSettings } from '../shared/settings-types'
@@ -33,6 +31,28 @@ import './themes/base.css'
 import './themes/premium.css'
 import './themes/editor-preview.css'
 import './themes/document.css'
+
+type SlideshowModule = typeof import('./slideshow')
+let slideshowMod: SlideshowModule | null = null
+async function loadSlideshow(): Promise<SlideshowModule> {
+  slideshowMod ??= await import('./slideshow')
+  return slideshowMod
+}
+function stopSlideshowIfPresenting(): void {
+  if (slideshowMod?.isPresenting()) slideshowMod.stopSlideshow()
+}
+
+type SlidesExportModule = typeof import('./slides-export')
+let slidesExportMod: SlidesExportModule | null = null
+async function loadSlidesExport(): Promise<SlidesExportModule> {
+  slidesExportMod ??= await import('./slides-export')
+  return slidesExportMod
+}
+
+async function openPreferencesModal(): Promise<void> {
+  const { showPreferences } = await import('./preferences')
+  showPreferences()
+}
 
 let sourceModeActive = false
 const editorEl = () => document.getElementById('editor') as HTMLElement
@@ -87,15 +107,16 @@ let panelMode: 'files' | 'outline' = 'files'
 const PANEL_HIDE_FALLBACK_MS = 500
 let panelMotionReady = false
 let panelHideCleanup: (() => void) | null = null
-let outlineUpdateQueued = false
+let outlineUpdateTimer: ReturnType<typeof setTimeout> | null = null
+let outlineUpdateRaf = false
 // Outline doubles as a reading-progress view (#64): the entry for the section
 // currently at the top of the viewport is highlighted and kept visible.
-// outlineItems only caches source-mode line numbers; visual mode re-queries
-// the live DOM at use time because Milkdown recreates heading nodes whenever
-// the content is re-set, which silently detaches cached element references.
 let outlineItems: OutlineItem[] = []
+let outlineButtons: HTMLButtonElement[] = []
+let activeOutlineButton: HTMLButtonElement | null = null
 let outlineActiveIndex = -1
 let outlineSyncQueued = false
+let outlineListDelegated = false
 // While an outline click drives a smooth scroll, scrollspy updates are paused
 // so the in-flight scroll events cannot overwrite the clicked entry; the lock
 // is released on `scrollend` or by a fallback timer when no scroll happens.
@@ -169,7 +190,7 @@ function setMarkdownProgrammatically(content: string, flushHistory = false): voi
   // Every way a document can be replaced at once ends up here (open, external
   // write, new file). The deck's pages are positions in the document that is
   // going away, so the presentation has to end with it.
-  if (isPresenting()) stopSlideshow()
+  stopSlideshowIfPresenting()
   applyingProgrammaticChange = true
   try {
     setMarkdown(content, flushHistory)
@@ -514,7 +535,7 @@ function renderTabBar(): void {
 }
 
 function showBlankDocument(): void {
-  if (isPresenting()) stopSlideshow()
+  stopSlideshowIfPresenting()
   exitSourceMode()
   // A blank document carries no properties block from the one before it.
   activeFrontmatter = ''
@@ -625,7 +646,7 @@ async function refreshDocumentFileUrl(): Promise<void> {
 
 async function activateTab(id: string): Promise<void> {
   if (switchingTab || id === activeTabId) return
-  if (isPresenting()) stopSlideshow()
+  stopSlideshowIfPresenting()
   const target = tabs.find((tab) => tab.id === id)
   if (!target) return
   const previous = activeTab()
@@ -979,19 +1000,60 @@ function applyContent(content: string): void {
 }
 
 // --- Document statistics (top-right hover indicator) ---
-function countCharacters(content: string): number {
-  return content.replace(/\s/g, '').length
+const TOKEN_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]|[A-Za-z]+(?:['’\\-][A-Za-z]+)*|\d+(?:[.,]\d+)*/g
+
+function isWhitespaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11 || code === 160
+    || code === 0xFEFF || (code >= 0x2000 && code <= 0x200A) || code === 0x2028 || code === 0x2029
+    || code === 0x202F || code === 0x205F || code === 0x3000
 }
 
-function countTokens(content: string): number {
-  const tokens = content.match(/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]|[A-Za-z]+(?:['’\\-][A-Za-z]+)*|\d+(?:[.,]\d+)*/g)
-  return tokens?.length ?? 0
+function countDocumentStats(source: string | Text): { chars: number; tokens: number; paragraphs: number } {
+  let chars = 0
+  let tokens = 0
+  let paragraphs = 0
+  let inBlock = false
+
+  const scanLine = (line: string): void => {
+    let hasNonSpace = false
+    for (let i = 0; i < line.length; i++) {
+      if (!isWhitespaceCode(line.charCodeAt(i))) {
+        chars++
+        hasNonSpace = true
+      }
+    }
+    if (hasNonSpace) {
+      if (!inBlock) {
+        paragraphs++
+        inBlock = true
+      }
+      TOKEN_RE.lastIndex = 0
+      while (TOKEN_RE.exec(line) !== null) tokens++
+    } else {
+      inBlock = false
+    }
+  }
+
+  if (typeof source === 'string') {
+    let start = 0
+    const len = source.length
+    while (start <= len) {
+      const nl = source.indexOf('\n', start)
+      const end = nl === -1 ? len : nl
+      const lineEnd = end > start && source.charCodeAt(end - 1) === 13 ? end - 1 : end
+      scanLine(source.slice(start, lineEnd))
+      if (nl === -1) break
+      start = nl + 1
+    }
+  } else {
+    const iter = source.iterLines()
+    while (!iter.next().done) scanLine(iter.value)
+  }
+  return { chars, tokens, paragraphs }
 }
 
-function countParagraphs(content: string): number {
-  const normalized = content.replace(/\r\n?/g, '\n').trim()
-  return normalized ? normalized.split(/\n\s*\n+/).filter((block) => block.trim()).length : 0
-}
+let wordCountTimer: ReturnType<typeof setTimeout> | null = null
+let wordCountDirty = false
 
 function setToolbarTip(el: HTMLElement, label: string): void {
   el.setAttribute('aria-label', label)
@@ -1000,10 +1062,29 @@ function setToolbarTip(el: HTMLElement, label: string): void {
 }
 
 function updateWordCount(content?: string): void {
-  const text = content ?? getContent()
+  if (wordCountTimer) {
+    clearTimeout(wordCountTimer)
+    wordCountTimer = null
+  }
+  wordCountDirty = false
+  const source: string | Text = content !== undefined
+    ? content
+    : sourceModeActive
+      ? sourceEl().value
+      : (getEditorView()?.state.doc ?? '')
+  const { chars, tokens, paragraphs } = countDocumentStats(source)
   setToolbarTip(wordCountEl(), isChinese()
-    ? `${countCharacters(text)} 字 · ${countTokens(text)} 词 · ${countParagraphs(text)} 段`
-    : `${countCharacters(text)} chars · ${countTokens(text)} words · ${countParagraphs(text)} paragraphs`)
+    ? `${chars} 字 · ${tokens} 词 · ${paragraphs} 段`
+    : `${chars} chars · ${tokens} words · ${paragraphs} paragraphs`)
+}
+
+function scheduleWordCountUpdate(): void {
+  wordCountDirty = true
+  if (wordCountTimer) clearTimeout(wordCountTimer)
+  wordCountTimer = setTimeout(() => {
+    wordCountTimer = null
+    if (wordCountDirty) updateWordCount()
+  }, 250)
 }
 
 // --- Reveal the current file in the OS file manager ---
@@ -1201,15 +1282,18 @@ function setPanelMode(mode: 'files' | 'outline'): void {
 interface OutlineItem {
   level: number
   title: string
+  raw: string
   line?: number
 }
 
-function sourceOutline(content: string): OutlineItem[] {
+let outlineDialect = { inlineMath: true, looseEmphasis: true }
+let renderedOutlineDialectKey = ''
+
+function outlineFromLines(lines: Iterable<string>): OutlineItem[] {
   const items: OutlineItem[] = []
-  // 代码围栏里的 `#` 是注释，不是标题（#137：Python、shell、YAML 的注释都进过大纲）。
-  // 记一下当前在不在围栏里，以及是哪种围栏、多长：```` 开头的块里出现 ``` 不算闭合。
   let fence: { char: string; length: number } | null = null
-  content.split(/\r?\n/).forEach((line, index) => {
+  let index = 0
+  for (const line of lines) {
     const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
     if (fenceMatch) {
       const marker = fenceMatch[1]
@@ -1218,88 +1302,130 @@ function sourceOutline(content: string): OutlineItem[] {
       } else if (marker[0] === fence.char && marker.length >= fence.length) {
         fence = null
       }
-      return
+      index++
+      continue
     }
-    if (fence) return
-    const match = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line)
-    if (!match) return
-    const title = match[2].replace(/!?(?:\[([^\]]*)\])\([^)]*\)/g, '$1').replace(/[*_`]/g, '').trim()
-    if (title) items.push({ level: match[1].length, title, line: index })
-  })
+    if (!fence) {
+      const match = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line)
+      if (match) {
+        const raw = match[2].trim()
+        const title = raw.replace(/!?(?:\[([^\]]*)\])\([^)]*\)/g, '$1').replace(/[*_`]/g, '').trim()
+        if (title) items.push({ level: match[1].length, title, raw, line: index })
+      }
+    }
+    index++
+  }
   return items
 }
 
-// 大纲从源码文本里读，不从渲染后的 DOM 里找。
-//
-// 旧实现是查 `#editor .ProseMirror h1…h6`，因为 ProseMirror 会把标题渲成真的 <h1> 标签。
-// CodeMirror 不这样做：标题只是带上装饰的一行文本。从文本解析本来就更该是对的做法，
-// 它跟「怎么画」无关，读源码模式与视觉模式能用同一份逻辑。
+function sourceOutline(content: string): OutlineItem[] {
+  return outlineFromLines(content.split(/\r?\n/))
+}
+
 function visualOutline(): OutlineItem[] {
-  return sourceOutline(getMarkdown())
+  const view = getEditorView()
+  if (!view) return []
+  return outlineFromLines(view.state.doc.iterLines())
 }
 
 function outlineVisible(): boolean {
   return !manualHidden && panelMode === 'outline'
 }
 
+function ensureOutlineDelegation(list: HTMLElement): void {
+  if (outlineListDelegated) return
+  outlineListDelegated = true
+  list.addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest('button[data-heading-index]') as HTMLButtonElement | null
+    if (!button) return
+    const index = Number(button.dataset.headingIndex)
+    if (!Number.isFinite(index)) return
+    const current = (sourceModeActive ? sourceOutline(sourceEl().value) : visualOutline())[index]
+    if (!current) return
+    if (sourceModeActive) {
+      beginOutlineJump()
+      const source = sourceEl()
+      const lineHeight = Number.parseFloat(getComputedStyle(source).lineHeight) || 24
+      source.scrollTop = Math.max(0, (current.line ?? 0) * lineHeight - lineHeight)
+      source.focus()
+      revealSourceHeading(source, current.line ?? 0)
+    } else if (current.line !== undefined) {
+      beginOutlineJump()
+      jumpToLine(current.line)
+    }
+    setActiveOutlineIndex(index)
+  })
+}
+
+function sameOutlineStructure(a: readonly OutlineItem[], b: readonly OutlineItem[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].level !== b[i].level || a[i].raw !== b[i].raw) return false
+  }
+  return true
+}
+
 function renderOutline(): void {
-  // The outline is only ever read from the panel, which is hidden by default.
-  // Rebuilding it on every keystroke (and on every scroll) burned a full DOM
-  // teardown plus forced layout per frame for output nobody could see.
   if (!outlineVisible()) return
   const list = outlineListEl()
-  outlineItems = sourceModeActive ? sourceOutline(sourceEl().value) : visualOutline()
+  ensureOutlineDelegation(list)
+  const nextItems = sourceModeActive ? sourceOutline(sourceEl().value) : visualOutline()
+  const dialectKey = `${outlineDialect.inlineMath ? 1 : 0}:${outlineDialect.looseEmphasis ? 1 : 0}`
+
+  // 标题文本、层级与方言未变（正文打字）：跳过全量 DOM 重建，仅更新行号
+  if (
+    dialectKey === renderedOutlineDialectKey
+    && outlineButtons.length === nextItems.length
+    && sameOutlineStructure(outlineItems, nextItems)
+  ) {
+    outlineItems = nextItems
+    applyOutlineActive()
+    scheduleOutlineActiveSync()
+    return
+  }
+
+  renderedOutlineDialectKey = dialectKey
+  outlineItems = nextItems
+  outlineButtons = []
+  activeOutlineButton = null
   list.innerHTML = ''
   if (outlineItems.length === 0) {
     outlineActiveIndex = -1
     return
   }
+  const frag = document.createDocumentFragment()
   outlineItems.forEach((item, index) => {
     const entry = document.createElement('li')
     const button = document.createElement('button')
     button.dataset.headingIndex = String(index)
     button.type = 'button'
-    button.textContent = item.title
-    // Hover keeps truncated headings readable while the panel width stays
-    // as-is in this change (#64).
+    const label = document.createElement('span')
+    label.className = 'outline-entry-label'
+    renderOutlineInline(label, item.raw, outlineDialect.inlineMath, outlineDialect.looseEmphasis)
+    button.appendChild(label)
     button.title = item.title
     button.style.paddingLeft = `${8 + (item.level - 1) * 12}px`
-    button.addEventListener('click', () => {
-      // Re-resolve the entry against the live text: cached references die when
-      // the editor content is re-set (#64).
-      const current = (sourceModeActive ? sourceOutline(sourceEl().value) : visualOutline())[index]
-      if (!current) return
-      if (sourceModeActive) {
-        beginOutlineJump()
-        const source = sourceEl()
-        const lineHeight = Number.parseFloat(getComputedStyle(source).lineHeight) || 24
-        source.scrollTop = Math.max(0, (current.line ?? 0) * lineHeight - lineHeight)
-        source.focus()
-        revealSourceHeading(source, current.line ?? 0)
-      } else if (current.line !== undefined) {
-        // 视觉模式：交给编辑器自己跳，它会同时把光标放过去。
-        // flashHeadingOnArrival 的信号靠编辑器内部的落点装饰发出，这里只管跳。
-        beginOutlineJump()
-        jumpToLine(current.line)
-      }
-      setActiveOutlineIndex(index)
-    })
     entry.appendChild(button)
-    list.appendChild(entry)
+    frag.appendChild(entry)
+    outlineButtons.push(button)
   })
+  list.appendChild(frag)
   applyOutlineActive()
   scheduleOutlineActiveSync()
 }
 
 function applyOutlineActive(): void {
-  const list = outlineListEl()
-  const buttons = list.querySelectorAll<HTMLButtonElement>('button')
-  buttons.forEach((button, index) => {
-    button.classList.toggle('active', index === outlineActiveIndex)
-  })
-  // Keep the tracked section visible in long documents.
-  const active = buttons[outlineActiveIndex]
-  if (active) revealOutlineEntry(active)
+  const next = outlineActiveIndex >= 0 && outlineActiveIndex < outlineButtons.length
+    ? outlineButtons[outlineActiveIndex]
+    : null
+  if (activeOutlineButton && activeOutlineButton !== next) {
+    activeOutlineButton.classList.remove('active')
+  }
+  if (next) {
+    next.classList.add('active')
+    revealOutlineEntry(next)
+  }
+  activeOutlineButton = next
 }
 
 // Manual reveal of the active entry inside the panel. scrollIntoView() must
@@ -1396,22 +1522,34 @@ function syncOutlineActive(): void {
 // 视口里的位置偶尔量不到（那一帧还没排出来）才退回估算值，下一帧再补量。
 function visualActiveIndex(): number {
   const view = getEditorView()
-  if (!view) return -1
+  if (!view || outlineItems.length === 0) return -1
   const container = editorScroller()
   const atBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 2
   if (atBottom) return outlineItems.length - 1
   const threshold = Math.min(96, container.clientHeight * 0.2)
   const viewport = view.viewport
+  const doc = view.state.doc
   const scrollerTop = container.getBoundingClientRect().top + container.clientTop
-  let index = -1
-  for (let i = 0; i < outlineItems.length; i += 1) {
-    const line = outlineItems[i].line
-    if (line === undefined || line >= view.state.doc.lines) continue
-    const pos = view.state.doc.line(line + 1).from
-    if (pos < viewport.from) {
-      index = i
+
+  // 二分定位首个 pos >= viewport.from 的标题，视口上方之前的最后一条直接作为基线
+  let lo = 0
+  let hi = outlineItems.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    const line = outlineItems[mid].line
+    if (line === undefined || line >= doc.lines) {
+      lo = mid + 1
       continue
     }
+    const pos = doc.line(line + 1).from
+    if (pos < viewport.from) lo = mid + 1
+    else hi = mid
+  }
+  let index = lo > 0 ? lo - 1 : -1
+  for (let i = lo; i < outlineItems.length; i += 1) {
+    const line = outlineItems[i].line
+    if (line === undefined || line >= doc.lines) continue
+    const pos = doc.line(line + 1).from
     if (pos >= viewport.to) break
     const rect = view.coordsAtPos(pos)
     const top = rect ? rect.top - scrollerTop : view.lineBlockAt(pos).top - container.scrollTop
@@ -1449,14 +1587,26 @@ function revealSourceHeading(source: HTMLTextAreaElement, line: number): void {
   source.setSelectionRange(start, end === -1 ? source.value.length : end)
 }
 
-function scheduleOutlineUpdate(): void {
+function scheduleOutlineUpdate(immediate = false): void {
   if (!outlineVisible()) return
-  if (outlineUpdateQueued) return
-  outlineUpdateQueued = true
-  requestAnimationFrame(() => {
-    outlineUpdateQueued = false
+  if (immediate) {
+    if (outlineUpdateTimer) {
+      clearTimeout(outlineUpdateTimer)
+      outlineUpdateTimer = null
+    }
+    if (outlineUpdateRaf) return
+    outlineUpdateRaf = true
+    requestAnimationFrame(() => {
+      outlineUpdateRaf = false
+      renderOutline()
+    })
+    return
+  }
+  if (outlineUpdateTimer) clearTimeout(outlineUpdateTimer)
+  outlineUpdateTimer = setTimeout(() => {
+    outlineUpdateTimer = null
     renderOutline()
-  })
+  }, 100)
 }
 
 function togglePanel(): void {
@@ -1832,9 +1982,10 @@ window.__colamdSlidesExport = {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       })
     }
-    return enterPrintLayout()
+    const mod = await loadSlidesExport()
+    return mod.enterPrintLayout()
   },
-  exit: () => exitPrintLayout()
+  exit: () => { slidesExportMod?.exitPrintLayout() }
 }
 
 // 导出 PDF 打印的是**这个窗口本身**（主进程直接 printToPDF），所以两件事都得在
@@ -1867,8 +2018,9 @@ window.__colamdPrintExport = {
 // whatever was there before the textarea was touched, and presenting that would
 // be presenting the wrong document.
 async function toggleSlideshow(): Promise<void> {
-  if (isPresenting()) {
-    stopSlideshow()
+  const mod = await loadSlideshow()
+  if (mod.isPresenting()) {
+    mod.stopSlideshow()
     return
   }
   const wasSourceMode = sourceModeActive
@@ -1883,7 +2035,7 @@ async function toggleSlideshow(): Promise<void> {
     })
   }
 
-  const started = startSlideshow({
+  const started = mod.startSlideshow({
     onStart: () => {
       setEditorEditable(false)
       void window.electronAPI.setSlideshowFullscreen(true)
@@ -1914,15 +2066,17 @@ async function init(): Promise<void> {
     // ColaMD CT：菜单拆成了五个模块按钮（文件 / 格式 / 插入 / 视图 / 更多）
     for (const module of MENU_MODULES) document.getElementById(`app-menu-btn-${module.id}`)?.removeAttribute('hidden')
   }
-  const language = await api.getLanguage()
-  fileManagerName = await api.getFileManagerName()
-  setUiLanguage(language)
   const savedTheme = loadSavedTheme()
+  const [language, fmName, bootSettings, customThemeCss] = await Promise.all([
+    api.getLanguage(),
+    api.getFileManagerName(),
+    api.getSettings().catch(() => null),
+    savedTheme.startsWith('custom:') ? api.loadThemeCSS(savedTheme.slice(7)) : Promise.resolve(null),
+  ])
+  fileManagerName = fmName
+  setUiLanguage(language)
   if (savedTheme.startsWith('custom:')) {
-    // Load before applying: a newly opened window must not briefly paint the
-    // custom class without its stylesheet. Missing files self-heal to elegant.
-    const css = await api.loadThemeCSS(savedTheme.slice(7))
-    applyTheme(css ? savedTheme : 'elegant', css ?? undefined)
+    applyTheme(customThemeCss ? savedTheme : 'elegant', customThemeCss ?? undefined)
   } else {
     applyTheme(savedTheme)
   }
@@ -2194,35 +2348,52 @@ async function init(): Promise<void> {
     return false
   })
   void initCommandKeymap()
-  api.onOpenPreferences(() => showPreferences())
+  api.onOpenPreferences(() => { void openPreferencesModal() })
   /** 方言与表格设置落到编辑器（启动一次 + settings:changed 热切换共用）。 */
   const applyDialectSettings = (settings: AppSettings): void => {
     primeDialect(settings.markdown)
     setRememberTableWidths(settings.table?.rememberWidths ?? true)
+    const nextInlineMath = settings.markdown?.inlineMath ?? true
+    const nextLoose = settings.markdown?.looseEmphasis ?? true
+    const outlineDialectChanged =
+      outlineDialect.inlineMath !== nextInlineMath || outlineDialect.looseEmphasis !== nextLoose
+    outlineDialect = { inlineMath: nextInlineMath, looseEmphasis: nextLoose }
     const view = getEditorView()
     if (view) {
       view.dispatch({ effects: setDialectEffect.of({
-        looseEmphasis: settings.markdown?.looseEmphasis ?? true,
-        inlineMath: settings.markdown?.inlineMath ?? true,
+        looseEmphasis: nextLoose,
+        inlineMath: nextInlineMath,
         highlight: settings.markdown?.highlight ?? true,
       }) })
     }
+    if (outlineDialectChanged && outlineVisible()) renderOutline()
   }
   const applyImageDisplaySettings = (settings: AppSettings): void => {
     const img = settings.image
     const align = img?.defaultAlign === 'center' || img?.defaultAlign === 'right' ? img.defaultAlign : 'left'
+    const rawScale = typeof img?.defaultScale === 'number' && Number.isFinite(img.defaultScale)
+      ? Math.min(1000, Math.max(10, Math.round(img.defaultScale)))
+      : 100
     const opacityPct = typeof img?.defaultOpacity === 'number' && Number.isFinite(img.defaultOpacity)
       ? Math.min(100, Math.max(40, Math.round(img.defaultOpacity)))
       : 100
     document.documentElement.style.setProperty('--colamd-img-default-align', align)
+    if (rawScale === 100) {
+      document.documentElement.style.removeProperty('--colamd-img-default-scale')
+      document.body.classList.remove('colamd-img-has-default-scale', 'colamd-img-default-oversize')
+    } else {
+      document.documentElement.style.setProperty('--colamd-img-default-scale', `${rawScale}%`)
+      document.body.classList.add('colamd-img-has-default-scale')
+      document.body.classList.toggle('colamd-img-default-oversize', rawScale > 100)
+    }
     document.documentElement.style.setProperty('--colamd-img-default-opacity', opacityPct >= 100 ? '1' : String(Number((opacityPct / 100).toFixed(2))))
     document.body.classList.toggle('colamd-img-blend-light', Boolean(img?.blendLightBackground))
+    getEditorView()?.requestMeasure()
   }
-  try {
-    const bootSettings = await api.getSettings()
+  if (bootSettings) {
     applyDialectSettings(bootSettings)
     applyImageDisplaySettings(bootSettings)
-  } catch { /* 设置读不到就按默认方言 */ }
+  }
   api.onSettingsChanged((settings) => {
     applyKeybindings(mergeAccelerators(settings.keybindings))
     applyDialectSettings(settings)
@@ -2239,13 +2410,15 @@ async function init(): Promise<void> {
   })
   updateUiLanguage()
 
-  await createEditor('editor', (markdown) => {
-    updateWordCount(markdown)
-  }, () => {
+  await createEditor('editor', undefined, () => {
     if (!editorReady) return
     if (!applyingProgrammaticChange) setDirty()
+    scheduleWordCountUpdate()
     scheduleOutlineUpdate()
   })
+  const wcBtn = wordCountEl()
+  wcBtn.addEventListener('mouseenter', () => { if (wordCountDirty) updateWordCount() })
+  wcBtn.addEventListener('focus', () => { if (wordCountDirty) updateWordCount() })
   updateWordCount()
   editorReady = true
   resetDirty()
@@ -2354,7 +2527,7 @@ async function init(): Promise<void> {
     renderFileList(files)
   })
   updatePanelVisibility()
-  await refreshSiblings()
+  void refreshSiblings()
 
   api.onMenuOpen(async () => {
     // 'file-opened' event drives the content load (and file-panel refresh)
@@ -2369,6 +2542,7 @@ async function init(): Promise<void> {
     // Diagrams are drawn again for the page rather than reused from the screen
     // (src/renderer/editor/mermaid-export.ts), so this awaits a render per
     // diagram before the save dialog opens.
+    const { markdownForWord } = await import('./editor/mermaid-export')
     const payload = await markdownForWord(getContent(), isChinese())
     await api.exportDOCX(payload)
   })
@@ -2456,7 +2630,7 @@ async function init(): Promise<void> {
       void api.loadThemeCSS(file).then((css) => applyTheme(`custom:${file}`, css ?? undefined))
     },
     language: () => (isChinese() ? 'zh' : 'en'),
-    preferences: () => showPreferences(),
+    preferences: () => { void openPreferencesModal() },
   })
   // 每个模块按钮：点一下展开/收起自己的面板；面板开着时划过别的按钮直接切换
   bindModuleButtons()
@@ -2507,7 +2681,8 @@ async function init(): Promise<void> {
     '2.7.27': { zh: '优化羊皮纸主题中英与代码字体', en: 'improved Sepia theme fonts' },
     '2.7.28': { zh: '内置霞鹜文楷等开源字体，羊皮纸界面同步', en: 'bundled LXGW WenKai/Literata/JetBrains Mono fonts' },
     '2.7.29': { zh: '修复图片上传链接写回与图片、SVG、Mermaid 渲染', en: 'fixed image upload link insertion & image/SVG/Mermaid rendering' },
-    '2.7.30': { zh: '图片位置/无极大小(10%–1000%)/透明度与主题融合调节，修复 macOS 重启更新', en: 'image align/stepless scale(10%–1000%)/opacity/blend & macOS restart-to-update fix' }
+    '2.7.30': { zh: '图片位置/无极大小(10%–1000%)/透明度与主题融合调节，修复 macOS 重启更新', en: 'image align/stepless scale(10%–1000%)/opacity/blend & macOS restart-to-update fix' },
+    '2.7.31': { zh: '全链路性能优化 + 图片默认缩放设置、大纲公式渲染与表格点击显形', en: 'major performance optimization + default image scale setting, outline LaTeX rendering & table marker reveal' }
   }
   let updateDownloaded = false
   function showUpdateBanner(version: string): void {

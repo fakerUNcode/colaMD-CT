@@ -34,12 +34,20 @@ import { imgAttr, matchMarkdownImageAt } from '../../shared/image-syntax'
  * 借浏览器自己的实体表：塞进 textarea 的 innerHTML 再读 value。解不出来
  * （`&nope;` 这种不存在的实体）读回的还是原文，按 CommonMark 规范保持字面。
  */
+const ENTITY_CACHE_LIMIT = 512
+const entityCache = new Map<string, string | null>()
+let entityDecoder: HTMLTextAreaElement | null = null
+
 export function decodeEntity(raw: string): string | null {
   if (typeof document === 'undefined') return null
-  const decoder = document.createElement('textarea')
-  decoder.innerHTML = raw
-  const value = decoder.value
-  return value === raw || value === '' ? null : value
+  if (entityCache.has(raw)) return entityCache.get(raw)!
+  entityDecoder ??= document.createElement('textarea')
+  entityDecoder.innerHTML = raw
+  const value = entityDecoder.value
+  const decoded = value === raw || value === '' ? null : value
+  if (entityCache.size >= ENTITY_CACHE_LIMIT) entityCache.clear()
+  entityCache.set(raw, decoded)
+  return decoded
 }
 
 /** 把文件里的图片地址解析成浏览器能加载的地址。 */
@@ -68,6 +76,9 @@ export function resolveImageSrc(raw: string, base: string | null): string {
   }
 }
 
+const KATEX_CACHE_LIMIT = 1024
+const katexCache = new Map<string, string | null>()
+
 /**
  * 画一个公式。两个调用点：正文里的 MathWidget，和表格单元格里的行内公式。
  * 渲染失败时把源码原样放回去（`cm-md-math-error`），宁可难看也不丢字。
@@ -75,14 +86,38 @@ export function resolveImageSrc(raw: string, base: string | null): string {
 export function mathElement(code: string, block: boolean): HTMLElement {
   const el = document.createElement(block ? 'div' : 'span')
   el.className = block ? 'cm-md-math cm-md-math-block' : 'cm-md-math cm-md-math-inline'
+  const key = (block ? 'B:' : 'I:') + code
+  if (katexCache.has(key)) {
+    const cached = katexCache.get(key)!
+    katexCache.delete(key)
+    katexCache.set(key, cached)
+    if (cached !== null) {
+      el.innerHTML = cached
+    } else {
+      el.textContent = (block ? '$$' : '$') + code + (block ? '$$' : '$')
+      el.classList.add('cm-md-math-error')
+    }
+    return el
+  }
   try {
-    el.innerHTML = katex.renderToString(code, {
+    const html = katex.renderToString(code, {
       displayMode: block,
       throwOnError: true,
       // 公式里可能带用户写的 HTML，KaTeX 的 trust 默认关闭，保持关闭
       trust: false,
     })
+    if (katexCache.size >= KATEX_CACHE_LIMIT) {
+      const oldest = katexCache.keys().next().value
+      if (oldest !== undefined) katexCache.delete(oldest)
+    }
+    katexCache.set(key, html)
+    el.innerHTML = html
   } catch {
+    if (katexCache.size >= KATEX_CACHE_LIMIT) {
+      const oldest = katexCache.keys().next().value
+      if (oldest !== undefined) katexCache.delete(oldest)
+    }
+    katexCache.set(key, null)
     el.textContent = (block ? '$$' : '$') + code + (block ? '$$' : '$')
     el.classList.add('cm-md-math-error')
   }
@@ -152,11 +187,11 @@ export interface CellMap {
 
 const cellMaps = new WeakMap<HTMLElement, CellMap>()
 
-/** 每个格子的文字在表格源码里的起点（TableWidget.toDOM 记下）：格子里的图片右键缩放时靠它换算文档位置。 */
+/** 每个格子的文字在表格源码内的相对起点（TableWidget.toDOM 记下）：格子里的图片右键缩放时靠它加上表格的 data-source-from 换算文档位置。 */
 const cellOffsets = new WeakMap<HTMLElement, number>()
 
-export function noteCellOffset(cell: HTMLElement, offset: number): void {
-  cellOffsets.set(cell, offset)
+export function noteCellOffset(cell: HTMLElement, relOffset: number): void {
+  cellOffsets.set(cell, relOffset)
 }
 
 /**
@@ -165,8 +200,11 @@ export function noteCellOffset(cell: HTMLElement, offset: number): void {
  */
 export function cellAtomDocRange(cell: HTMLElement, element: HTMLElement): { from: number; to: number } | null {
   const map = cellMaps.get(cell)
-  const offset = cellOffsets.get(cell)
-  if (!map || map.spans.length === 0 || offset === undefined) return null
+  const relOffset = cellOffsets.get(cell)
+  if (!map || map.spans.length === 0 || relOffset === undefined) return null
+  const table = cell.closest<HTMLElement>('.cm-md-table-widget')
+  const tableFrom = table ? Number(table.dataset.sourceFrom) : NaN
+  if (!Number.isFinite(tableFrom)) return null
   let index = 0
   let found = -1
   const walk = (node: Node): boolean => {
@@ -191,7 +229,7 @@ export function cellAtomDocRange(cell: HTMLElement, element: HTMLElement): { fro
   walk(cell)
   if (found < 0 || found >= map.spans.length) return null
   const [from, to] = map.spans[found]
-  return { from: offset + from, to: offset + to }
+  return { from: tableFrom + relOffset + from, to: tableFrom + relOffset + to }
 }
 
 /** 渲染时记下的映射。格子不是这里渲染的（不该发生）就返回 undefined。 */
@@ -602,6 +640,8 @@ function pairDelimiters(text: string, scanned: Scan, loose: boolean): Pair[] {
 
 // ─── 行内解析：第 3 步，DOM ──────────────────────────────────────────────────
 
+type RenderMode = 'cell' | 'outline' | 'editable'
+
 interface RenderContext {
   text: string
   base: string | null
@@ -611,6 +651,20 @@ interface RenderContext {
   /** 渲染时记下的显示文字（与 spans 一一对应）。 */
   pieces: string[]
   spans: Array<[number, number]>
+  mode: RenderMode
+  nextPairId: number
+}
+
+function makeMarkerSpan(pairId: number | null, kind: 'open' | 'close' | null, text: string): HTMLSpanElement {
+  const span = document.createElement('span')
+  span.className = 'cm-md-marker'
+  if (pairId !== null && kind) {
+    if (kind === 'open') span.dataset.pairOpen = String(pairId)
+    else span.dataset.pairClose = String(pairId)
+    span.dataset.origMarker = text
+  }
+  span.textContent = text
+  return span
 }
 
 /** [from, to) 这段源码被画成一个不可拆的元素时该挂的查找高亮类名；不需要就是空串。 */
@@ -691,8 +745,19 @@ function render(parent: HTMLElement, ctx: RenderContext, from: number, to: numbe
     if (pair && pair.closeFrom + pair.len <= to) {
       flush()
       const el = elementFor(pair)
-      parent.appendChild(el)
-      render(el, ctx, i + pair.len, pair.closeFrom)
+      if (ctx.mode === 'editable') {
+        const pairId = ++ctx.nextPairId
+        const openText = ctx.text.slice(i, i + pair.len)
+        const closeText = ctx.text.slice(pair.closeFrom, pair.closeFrom + pair.len)
+        el.dataset.pairId = String(pairId)
+        parent.appendChild(makeMarkerSpan(pairId, 'open', openText))
+        parent.appendChild(el)
+        render(el, ctx, i + pair.len, pair.closeFrom)
+        parent.appendChild(makeMarkerSpan(pairId, 'close', closeText))
+      } else {
+        parent.appendChild(el)
+        render(el, ctx, i + pair.len, pair.closeFrom)
+      }
       i = pair.closeFrom + pair.len
       continue
     }
@@ -710,14 +775,21 @@ function render(parent: HTMLElement, ctx: RenderContext, from: number, to: numbe
 }
 
 function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void {
-  const { text, base } = ctx
+  const { text, base, mode } = ctx
   switch (token.kind) {
     case 'escape':
-      // 只显示被转义的那个字符
+      if (mode === 'editable') {
+        parent.appendChild(makeMarkerSpan(null, null, '\\'))
+      }
       writeText(parent, ctx, token.from + 1, token.to)
       break
     case 'entity': {
-      const decoded = decodeEntity(text.slice(token.from, token.to)) ?? text.slice(token.from, token.to)
+      const raw = text.slice(token.from, token.to)
+      if (mode === 'editable') {
+        parent.appendChild(document.createTextNode(raw))
+        break
+      }
+      const decoded = decodeEntity(raw) ?? raw
       const className = markClassCovering(ctx.marks, token.from, token.to)
       if (className) {
         const span = document.createElement('span')
@@ -734,6 +806,17 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
       const el = document.createElement('code')
       const contentFrom = token.contentFrom ?? token.from
       const contentTo = token.contentTo ?? token.to
+      if (mode === 'editable') {
+        const pairId = ++ctx.nextPairId
+        const openFence = text.slice(token.from, contentFrom)
+        const closeFence = text.slice(contentTo, token.to)
+        el.dataset.pairId = String(pairId)
+        parent.appendChild(makeMarkerSpan(pairId, 'open', openFence))
+        writeText(el, ctx, contentFrom, contentTo)
+        parent.appendChild(el)
+        parent.appendChild(makeMarkerSpan(pairId, 'close', closeFence))
+        break
+      }
       const content = text.slice(contentFrom, contentTo)
       // CommonMark：内容两端同时是空格（且不全是空格）时各剥掉一格
       const strip = content.trim() && /^\s/.test(content) && /\s$/.test(content) ? 1 : 0
@@ -742,6 +825,22 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
       break
     }
     case 'math': {
+      if (mode === 'editable') {
+        const pairId = ++ctx.nextPairId
+        const raw = text.slice(token.from, token.to)
+        const delimLen = raw.startsWith('\\(') || raw.startsWith('$$') ? 2 : 1
+        const openD = raw.slice(0, delimLen)
+        const closeD = raw.slice(raw.length - delimLen)
+        const body = raw.slice(delimLen, raw.length - delimLen)
+        const wrap = document.createElement('span')
+        wrap.className = 'cm-md-math cm-md-math-source'
+        wrap.dataset.pairId = String(pairId)
+        wrap.appendChild(makeMarkerSpan(pairId, 'open', openD))
+        wrap.appendChild(document.createTextNode(body))
+        wrap.appendChild(makeMarkerSpan(pairId, 'close', closeD))
+        parent.appendChild(wrap)
+        break
+      }
       const el = mathElement(token.code ?? '', false)
       const className = markClassCovering(ctx.marks, token.from, token.to)
       if (className) el.classList.add(className)
@@ -750,9 +849,16 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
       break
     }
     case 'image': {
+      if (mode === 'outline') {
+        parent.appendChild(document.createTextNode(token.alt || ''))
+        break
+      }
       const img = document.createElement('img')
       const resolved = resolveImageSrc(token.href ?? '', base)
       img.alt = token.alt ?? ''
+      if (mode === 'editable') {
+        img.dataset.mdSource = text.slice(token.from, token.to)
+      }
       const className = markClassCovering(ctx.marks, token.from, token.to)
       if (className) img.classList.add(className)
       attachImageLoading(img, resolved)
@@ -762,19 +868,54 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
     }
     case 'autolink':
     case 'url': {
+      if (mode === 'outline') {
+        const span = document.createElement('span')
+        span.className = 'outline-inline-link'
+        const body: [number, number] = token.kind === 'autolink' ? [token.from + 1, token.to - 1] : [token.from, token.to]
+        writeText(span, ctx, body[0], body[1])
+        parent.appendChild(span)
+        break
+      }
       const el = document.createElement('a')
       const body: [number, number] = token.kind === 'autolink' ? [token.from + 1, token.to - 1] : [token.from, token.to]
       const address = text.slice(body[0], body[1])
       el.setAttribute('href', token.kind === 'autolink' && !/^[a-z][a-z0-9+.-]*:/i.test(address) ? `mailto:${address}` : address)
-      writeText(el, ctx, body[0], body[1])
-      parent.appendChild(el)
+      if (mode === 'editable' && token.kind === 'autolink') {
+        const pairId = ++ctx.nextPairId
+        el.dataset.pairId = String(pairId)
+        parent.appendChild(makeMarkerSpan(pairId, 'open', '<'))
+        writeText(el, ctx, body[0], body[1])
+        parent.appendChild(el)
+        parent.appendChild(makeMarkerSpan(pairId, 'close', '>'))
+      } else {
+        writeText(el, ctx, body[0], body[1])
+        parent.appendChild(el)
+      }
       break
     }
     case 'link': {
+      if (mode === 'outline') {
+        const span = document.createElement('span')
+        span.className = 'outline-inline-link'
+        const inner = token.inner ?? [token.from + 1, token.from + 1]
+        if (inner[1] > inner[0]) render(span, ctx, inner[0], inner[1])
+        else if (token.hrefRange) writeText(span, ctx, token.hrefRange[0], token.hrefRange[1])
+        parent.appendChild(span)
+        break
+      }
       const el = document.createElement('a')
       const href = (token.href ?? '').replace(/^<|>$/g, '')
       if (/^(?:https?:|mailto:)/i.test(href)) el.setAttribute('href', href)
       const inner = token.inner ?? [token.from + 1, token.from + 1]
+      if (mode === 'editable') {
+        const pairId = ++ctx.nextPairId
+        el.dataset.pairId = String(pairId)
+        parent.appendChild(makeMarkerSpan(pairId, 'open', '['))
+        if (inner[1] > inner[0]) render(el, ctx, inner[0], inner[1])
+        parent.appendChild(el)
+        parent.appendChild(makeMarkerSpan(pairId, 'close', text.slice(inner[1], token.to)))
+        break
+      }
       // 空文字的链接把地址顶上来，否则格子里什么都看不见
       if (inner[1] > inner[0]) render(el, ctx, inner[0], inner[1])
       else if (token.hrefRange) writeText(el, ctx, token.hrefRange[0], token.hrefRange[1])
@@ -789,26 +930,42 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
         const style = styleAttr ? cleanStyle(styleAttr[1] ?? styleAttr[2] ?? '') : ''
         const otherAttrs = tag.attrs.replace(/\sstyle\s*=\s*(?:"[^"]*"|'[^']*')/i, '').trim()
         const semantic = HTML_SEMANTIC[tag.name]
-        // 带其它属性（class / color…）或 svg 自身标签没法用「藏标签 + 加样式」表达：
-        // 整段画成消毒后的真 HTML，里面的 markdown 不再解析（这是 HTML，本该如此）
         if (!semantic && (otherAttrs || tag.name === 'svg' || tag.name === 'picture')) {
+          if (mode === 'outline') {
+            render(parent, ctx, token.inner[0], token.inner[1])
+            break
+          }
           appendHtmlAtom(parent, ctx, text.slice(token.from, token.to), token.from, token.to)
           break
         }
-        // 语义标签（<u>、<b>、<sub>…）：藏掉两头的标签，给中间那段加样式，里面照常是 markdown
         const el = document.createElement('span')
         if (semantic) el.classList.add(`cm-md-html-${semantic}`)
         if (style) el.setAttribute('style', style)
+        if (mode === 'editable') {
+          const pairId = ++ctx.nextPairId
+          const openTag = text.slice(token.from, token.inner[0])
+          const closeTag = text.slice(token.inner[1], token.to)
+          el.dataset.pairId = String(pairId)
+          parent.appendChild(makeMarkerSpan(pairId, 'open', openTag))
+          parent.appendChild(el)
+          render(el, ctx, token.inner[0], token.inner[1])
+          parent.appendChild(makeMarkerSpan(pairId, 'close', closeTag))
+          break
+        }
         parent.appendChild(el)
         render(el, ctx, token.inner[0], token.inner[1])
         break
       }
       if (tag.name === 'img') {
-        // `<img>` 标签（缩放过的图片）：按图片画，相对路径按文档地址解析，带上显式宽度
+        if (mode === 'outline') {
+          parent.appendChild(document.createTextNode(imgAttr(text.slice(token.from, token.to), 'alt') ?? ''))
+          break
+        }
         const raw = text.slice(token.from, token.to)
         const img = document.createElement('img')
         const resolved = resolveImageSrc(imgAttr(raw, 'src') ?? '', base)
         img.alt = imgAttr(raw, 'alt') ?? ''
+        if (mode === 'editable') img.dataset.mdSource = raw
         const width = Number.parseInt(imgAttr(raw, 'width') ?? '', 10)
         if (width > 0) img.setAttribute('width', String(width))
         const className = markClassCovering(ctx.marks, token.from, token.to)
@@ -819,16 +976,24 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
         break
       }
       if (tag.name === 'br') {
-        parent.appendChild(document.createElement('br'))
+        if (mode === 'outline') {
+          parent.appendChild(document.createTextNode(' '))
+          break
+        }
+        const br = document.createElement('br')
+        if (mode === 'editable') br.dataset.mdSource = text.slice(token.from, token.to)
+        parent.appendChild(br)
         recordWhole(ctx, ATOM.br, token.from, token.to)
         break
       }
-      // 单标签（<img>、<hr>）或没配上对的标签：消毒后画出来
+      if (mode === 'outline') break
       appendHtmlAtom(parent, ctx, text.slice(token.from, token.to), token.from, token.to)
       break
     }
-    // 注释不显示
     case 'comment':
+      if (mode === 'editable') {
+        parent.appendChild(makeMarkerSpan(null, null, text.slice(token.from, token.to)))
+      }
       break
   }
 }
@@ -837,6 +1002,7 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
 function appendHtmlAtom(parent: HTMLElement, ctx: RenderContext, html: string, from: number, to: number): void {
   const el = document.createElement('span')
   el.className = 'cm-md-html-inline'
+  if (ctx.mode === 'editable') el.dataset.mdSource = html
   const className = markClassCovering(ctx.marks, from, to)
   if (className) el.classList.add(className)
   el.appendChild(sanitizeHTML(html))
@@ -869,12 +1035,61 @@ export function renderCell(
     marks,
     pieces: [],
     spans: [],
+    mode: 'cell',
+    nextPairId: 0,
   }
   render(cell, ctx, 0, source.length)
   const extracted = extractCell(cell)
   // 记下来的和 DOM 里读出来的必须是同一串字；对不上就不给映射（结算时不敢按它回写）
   const mapped = extracted.text === ctx.pieces.join('') && extracted.text.length === ctx.spans.length
   cellMaps.set(cell, { text: extracted.text, spans: mapped ? ctx.spans : [], chains: extracted.chains })
+}
+
+/** 大纲条目行内渲染：支持 LaTeX 公式（KaTeX）、加粗/斜体/代码/高亮/上下标与链接文字。 */
+export function renderOutlineInline(
+  container: HTMLElement,
+  source: string,
+  inlineMath = true,
+  loose = true,
+): void {
+  const scanned = scan(source, inlineMath)
+  const ctx: RenderContext = {
+    text: source,
+    base: null,
+    scanned,
+    pairAt: new Map(pairDelimiters(source, scanned, loose).map((pair) => [pair.from, pair])),
+    marks: [],
+    pieces: [],
+    spans: [],
+    mode: 'outline',
+    nextPairId: 0,
+  }
+  render(container, ctx, 0, source.length)
+}
+
+/** 表格格子点击进入编辑时调用：保留格式样式并将 Markdown 标记压淡显形。 */
+export function renderCellEditable(
+  cell: HTMLElement,
+  source: string,
+  base: string | null,
+  inlineMath: boolean,
+  loose: boolean,
+): void {
+  cell.replaceChildren()
+  const scanned = scan(source, inlineMath)
+  const ctx: RenderContext = {
+    text: source,
+    base,
+    scanned,
+    pairAt: new Map(pairDelimiters(source, scanned, loose).map((pair) => [pair.from, pair])),
+    marks: [],
+    pieces: [],
+    spans: [],
+    mode: 'editable',
+    nextPairId: 0,
+  }
+  render(cell, ctx, 0, source.length)
+  cell.dataset.ctRevealed = '1'
 }
 
 // ─── 结算：把格子里的改动落回源码 ────────────────────────────────────────────
@@ -1024,11 +1239,105 @@ function looksPlain(source: string): boolean {
   return !/[*_~=`\[\]()<>$\\&]/.test(source)
 }
 
+/** 从显形编辑态的单元格 DOM 还原最新的 Markdown 源码。 */
+function extractEditableCellSource(cell: HTMLElement): string {
+  const opens = new Map<string, HTMLElement>()
+  const closes = new Map<string, HTMLElement>()
+  const bodies = new Map<string, HTMLElement>()
+  for (const el of Array.from(cell.querySelectorAll<HTMLElement>('[data-pair-open], [data-pair-close], [data-pair-id]'))) {
+    if (el.dataset.pairOpen) opens.set(el.dataset.pairOpen, el)
+    if (el.dataset.pairClose) closes.set(el.dataset.pairClose, el)
+    if (el.dataset.pairId) bodies.set(el.dataset.pairId, el)
+  }
+
+  const autoCollapsed = new Set<string>()
+  const hasRealContent = (node: Node): boolean => {
+    if (node.nodeType === Node.TEXT_NODE) return (node as CharacterData).data.length > 0
+    if (!(node instanceof HTMLElement)) return false
+    if (node.dataset.mdSource) return true
+    if (node.dataset.pairOpen || node.dataset.pairClose) return false
+    const pid = node.dataset.pairId
+    if (pid && autoCollapsed.has(pid)) return false
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (hasRealContent(c)) return true
+    }
+    return false
+  }
+
+  // 从最深层往上（reverse order）收起内容为空且标记未被用户改动过的配对
+  const pairIds = [...new Set([...opens.keys(), ...closes.keys(), ...bodies.keys()])].reverse()
+  for (const id of pairIds) {
+    const openEl = opens.get(id)
+    const closeEl = closes.get(id)
+    if (!openEl || !closeEl) continue
+    if (openEl.textContent !== openEl.dataset.origMarker || closeEl.textContent !== closeEl.dataset.origMarker) continue
+    const bodyEl = bodies.get(id)
+    if (!bodyEl) {
+      autoCollapsed.add(id)
+      continue
+    }
+    if (bodyEl.classList.contains('cm-md-math-source')) {
+      // 公式节点本身就包着 open/code/close，只检查除开闭标记外的文本是否为空
+      let hasBody = false
+      for (let c = bodyEl.firstChild; c; c = c.nextSibling) {
+        if (c instanceof HTMLElement && (c.dataset.pairOpen || c.dataset.pairClose)) continue
+        if (hasRealContent(c)) { hasBody = true; break }
+      }
+      if (!hasBody) autoCollapsed.add(id)
+    } else if (!hasRealContent(bodyEl)) {
+      autoCollapsed.add(id)
+    }
+  }
+
+  const parts: string[] = []
+  const emitted = new WeakSet<Node>()
+  const walk = (node: Node): void => {
+    if (emitted.has(node)) return
+    emitted.add(node)
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push((node as CharacterData).data)
+      return
+    }
+    if (!(node instanceof HTMLElement)) return
+    if (node.dataset.mdSource !== undefined) {
+      parts.push(node.dataset.mdSource)
+      return
+    }
+    if (node.dataset.pairOpen && autoCollapsed.has(node.dataset.pairOpen)) return
+    if (node.dataset.pairClose && autoCollapsed.has(node.dataset.pairClose)) return
+    if (node.dataset.pairId && autoCollapsed.has(node.dataset.pairId)) return
+
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      walk(c)
+      // 若在已渲染的 body 元素与它未改动的闭标记之间夹了裸文本节点（如 strong.after(TextNode)），
+      // 先输出闭标记再输出后面的普通文本，保证格式区间不越界扩吃
+      if (c instanceof HTMLElement && c.dataset.pairId && !autoCollapsed.has(c.dataset.pairId)) {
+        const pid = c.dataset.pairId
+        const next = c.nextSibling
+        const afterNext = next?.nextSibling
+        if (
+          next && next.nodeType === Node.TEXT_NODE
+          && afterNext instanceof HTMLElement && afterNext.dataset.pairClose === pid
+          && afterNext.textContent === afterNext.dataset.origMarker
+        ) {
+          walk(afterNext)
+        }
+      }
+    }
+  }
+  walk(cell)
+  return parts.join('').trim()
+}
+
 /**
  * 结算格子的就地编辑：返回这一格新的源码；没有改动返回 null（源码一个字节都不用动）。
  * 调用方（table-ops 的 commitCellEdit）拿返回值和原值比，再决定要不要写回缓冲区。
  */
 export function commitCellSource(cell: HTMLElement, source: string): string | null {
+  if (cell.dataset.ctRevealed === '1') {
+    const next = extractEditableCellSource(cell)
+    return next !== source.trim() ? next : null
+  }
   const now = extractCell(cell)
   const map = cellMaps.get(cell)
   if (!map || map.spans.length === 0) {

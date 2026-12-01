@@ -1,0 +1,278 @@
+// ColaMD CT v2.7.31 专项验收：
+//   1. 图片默认缩放大小可在偏好设置中编辑与保存（不改 .md 原文、不覆盖显式宽度图片）
+//   2. 大纲内的 LaTeX 公式与行内格式（加粗 / 行内代码 / 高亮 / 上下标 / 链接文字）正常渲染
+//   3. 表格内加粗等格式点击进入编辑时暂时显形 Markdown 原文标记，可改标记、未改点走恢复干净渲染
+//
+// 用法: npm run build && npm run verify:v2731
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { launchApp, reporter, sleep, VIEW } from './ct-harness.mjs'
+
+const report = reporter('v2.7.31 修复专项验收')
+const app = await launchApp('ct-v2731')
+const { ev, doc, setDoc, select, click, center, type } = app
+
+const zlib = await import('node:zlib')
+const pngOf = (w, h, [r, g, b]) => {
+  const raw = Buffer.alloc((w * 3 + 1) * h)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const at = y * (w * 3 + 1) + 1 + x * 3
+      raw[at] = r
+      raw[at + 1] = g
+      raw[at + 2] = b
+    }
+  }
+  const chunk = (kind, data) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(kind), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(zlib.crc32(body) >>> 0)
+    return Buffer.concat([len, body, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+}
+const PNG = pngOf(200, 120, [60, 120, 200])
+
+mkdirSync(join(app.WORK, 'img'), { recursive: true })
+writeFileSync(join(app.WORK, 'img', 'sample.png'), PNG)
+
+try {
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 一、Bug 6：图片默认缩放大小在设置中编辑并保存
+  // ═══════════════════════════════════════════════════════════════════════════
+  console.log('一、图片默认缩放大小设置')
+  const imgDoc = [
+    '![默认缩放图](img/sample.png)',
+    '',
+    '<img src="img/sample.png" alt="固定像素" width="120">',
+    '',
+    '<img src="img/sample.png" alt="固定比例" width="50%">',
+    '',
+    '尾行',
+  ].join('\n')
+  await setDoc(imgDoc)
+  await select(imgDoc.length - 1)
+  await sleep(600)
+
+  const beforeWidths = JSON.parse(await ev(`JSON.stringify([...document.querySelectorAll('#editor .cm-md-image img')].map((img) => Math.round(img.getBoundingClientRect().width)))`))
+
+  // 打开偏好设置 → 切换到「图片」标签
+  const openPrefs = async () => {
+    await ev(`document.querySelector('#app-menu-btn-more')?.click(); true`)
+    await sleep(150)
+    await ev(`(() => {
+      const row = [...document.querySelectorAll('.colamd-menu-panel .colamd-menu-item')].find((item) => /偏好设置|Preferences/.test(item.textContent || ''));
+      row?.click();
+      return !!row;
+    })()`)
+    await sleep(350)
+    await ev(`(() => {
+      const btn = [...document.querySelectorAll('.colamd-pref-nav-item')].find((b) => /图片|Images/.test(b.textContent || ''));
+      btn?.click();
+    })()`)
+    await sleep(200)
+  }
+  await openPrefs()
+
+  const hasScaleControls = await ev(`(() => {
+    const slider = document.querySelector('input[data-role="default-image-scale-slider"]');
+    const input = document.querySelector('input[data-role="default-image-scale-input"]');
+    const reset = document.querySelector('button[data-role="default-image-scale-reset"]');
+    return Boolean(slider && input && reset && input.value === '100');
+  })()`)
+  report.check('偏好设置→图片 包含默认缩放大小滑块、数字框与恢复默认按钮（初始 100%）', hasScaleControls)
+
+  // 修改默认缩放为 40% 并保存
+  await ev(`(() => {
+    const input = document.querySelector('input[data-role="default-image-scale-input"]');
+    input.value = '40';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+  await sleep(300)
+  await ev(`document.querySelector('.colamd-pref-footer .math-modal-btn.save')?.click()`)
+  await sleep(350)
+
+  const after40 = await ev(`(async () => {
+    const settings = await window.electronAPI.getSettings();
+    const content = document.querySelector('#editor .cm-content');
+    const cs = getComputedStyle(content);
+    const colW = content.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const imgs = [...document.querySelectorAll('#editor .cm-md-image img')].map((img) => Math.round(img.getBoundingClientRect().width));
+    return { defaultScale: settings.image.defaultScale, colW: Math.round(colW), imgs };
+  })()`)
+  report.check('设置 defaultScale=40 已持久化保存到 settings.json', after40.defaultScale === 40, JSON.stringify(after40))
+  report.check('未指定宽度的图片按 40% 列宽缩放，显式 120px 与 50% 图片保持自身宽度',
+    Math.abs(after40.imgs[0] - Math.round(after40.colW * 0.4)) <= 6
+    && after40.imgs[1] === 120
+    && Math.abs(after40.imgs[2] - Math.round(after40.colW * 0.5)) <= 6,
+    JSON.stringify({ beforeWidths, after40 }))
+  report.check('修改图片默认缩放不改变 Markdown 源码字节', (await doc()) === imgDoc)
+
+  // 再次打开偏好设置：验证输入框保留 40%，然后点恢复默认回到 100%
+  await openPrefs()
+  const reopenedVal = await ev(`document.querySelector('input[data-role="default-image-scale-input"]')?.value`)
+  report.check('重开偏好设置回显已保存的默认缩放值 40', reopenedVal === '40', `got=${reopenedVal}`)
+
+  await ev(`document.querySelector('button[data-role="default-image-scale-reset"]')?.click()`)
+  await sleep(250)
+  await ev(`document.querySelector('.colamd-pref-footer .math-modal-btn.save')?.click()`)
+  await sleep(300)
+  const resetSettings = await ev(`window.electronAPI.getSettings()`)
+  report.check('恢复默认后 defaultScale 回到 100 并持久化', resetSettings.image.defaultScale === 100, JSON.stringify(resetSettings.image))
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 二、Bug 7：大纲内 LaTeX 公式与行内格式渲染
+  // ═══════════════════════════════════════════════════════════════════════════
+  console.log('二、大纲内 LaTeX 公式与行内格式渲染')
+  const outlineDoc = [
+    '# 爱因斯坦方程 $E = mc^2$ 与 **重要结论**',
+    '',
+    '## 勾股定理 \\(a^2 + b^2 = c^2\\) 与 `inlineCode`',
+    '',
+    '### ==高亮标题== 与 H~2~O 和 [说明文档](https://example.com)',
+    '',
+    '正文占位。'.repeat(20),
+  ].join('\n')
+  await setDoc(outlineDoc)
+  await select(0)
+  await sleep(400)
+  if (await ev(`document.getElementById('file-panel').hidden`)) await ev(`document.getElementById('file-toggle-btn').click()`)
+  await sleep(250)
+  await ev(`document.getElementById('file-panel-outline').click()`)
+  await sleep(400)
+
+  const outlineState = JSON.parse(await ev(`(() => {
+    const btns = [...document.querySelectorAll('#outline-list button')];
+    return JSON.stringify(btns.map((b) => ({
+      katex: b.querySelectorAll('.katex').length,
+      strong: b.querySelectorAll('strong').length,
+      code: b.querySelectorAll('code').length,
+      mark: b.querySelectorAll('mark').length,
+      sub: b.querySelectorAll('.cm-md-html-sub').length,
+      nestedAnchor: b.querySelectorAll('a').length,
+      rawDollar: (b.textContent || '').includes('$E = mc^2$'),
+      text: b.textContent,
+    })));
+  })()`))
+  report.check('大纲第 1 条渲染 $E = mc^2$（含 .katex 且无原始 $...$）与 **重要结论**（strong）',
+    outlineState[0]?.katex === 1 && outlineState[0]?.strong === 1 && !outlineState[0]?.rawDollar,
+    JSON.stringify(outlineState[0]))
+  report.check('大纲第 2 条渲染 \\(a^2 + b^2 = c^2\\)（含 .katex）与 `inlineCode`（code）',
+    outlineState[1]?.katex === 1 && outlineState[1]?.code === 1,
+    JSON.stringify(outlineState[1]))
+  report.check('大纲第 3 条渲染 ==高亮==（mark）、H~2~O（下标）且无非法嵌套 <a>',
+    outlineState[2]?.mark === 1 && outlineState[2]?.sub === 1 && outlineState[2]?.nestedAnchor === 0,
+    JSON.stringify(outlineState[2]))
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 三、Bug 8：表格内加粗等格式点击后 Markdown 原文暂时显形
+  // ═══════════════════════════════════════════════════════════════════════════
+  console.log('三、表格单元格点击显形 Markdown 原文')
+  const tableDoc = [
+    '| 语法 | 混合公式与链接 |',
+    '| --- | --- |',
+    '| **加粗**和*斜体* | `代码` 与 $x^2$ 与 [链接](https://a.b) |',
+    '| 普通格 | 保留 |',
+    '',
+  ].join('\n')
+  await setDoc(tableDoc)
+  await select(tableDoc.length)
+  await sleep(500)
+
+  const cell0Pt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]`)
+  await click(cell0Pt.x, cell0Pt.y)
+  await sleep(250)
+
+  const revealed0 = JSON.parse(await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0];
+    const markers = [...td.querySelectorAll('.cm-md-marker')].map((el) => el.textContent);
+    return JSON.stringify({
+      editable: td.getAttribute('contenteditable'),
+      revealed: td.dataset.ctRevealed,
+      text: td.textContent,
+      markers,
+      hasStrong: !!td.querySelector('strong'),
+      hasEm: !!td.querySelector('em'),
+    });
+  })()`))
+  report.check('点击含 **加粗**和*斜体* 的格子后，Markdown 标记暂时显形并保留格式样式',
+    revealed0.revealed === '1'
+    && revealed0.text === '**加粗**和*斜体*'
+    && revealed0.markers.join('|') === '**|**|*|*'
+    && revealed0.hasStrong
+    && revealed0.hasEm,
+    JSON.stringify(revealed0))
+
+  // 未改动直接点另一格（第 1 格 → 第 2 格），第 1 格恢复干净渲染、源码不动
+  const cell1Pt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[1]`)
+  await click(cell1Pt.x, cell1Pt.y)
+  await sleep(300)
+
+  const afterLeave0 = JSON.parse(await ev(`(() => {
+    const row = document.querySelectorAll('.cm-md-table-widget tbody tr')[0];
+    const td0 = row.children[0];
+    const td1 = row.children[1];
+    return JSON.stringify({
+      td0Markers: td0.querySelectorAll('.cm-md-marker').length,
+      td0Text: td0.textContent,
+      td1Markers: [...td1.querySelectorAll('.cm-md-marker')].map((el) => el.textContent),
+      td1Text: td1.textContent,
+    });
+  })()`))
+  report.check('未修改点走后，第 1 格显形标记收起恢复干净渲染，源码字节不变',
+    afterLeave0.td0Markers === 0 && afterLeave0.td0Text === '加粗和斜体' && (await doc()) === tableDoc,
+    JSON.stringify(afterLeave0))
+  report.check('第 2 格点击后同时显形 `代码`、$x^2$ 与 [链接](https://a.b) 的完整标记',
+    afterLeave0.td1Text === '`代码` 与 $x^2$ 与 [链接](https://a.b)'
+    && afterLeave0.td1Markers.includes('`')
+    && afterLeave0.td1Markers.includes('$')
+    && afterLeave0.td1Markers.includes('[')
+    && afterLeave0.td1Markers.includes('](https://a.b)'),
+    JSON.stringify(afterLeave0))
+
+  // 在显形状态下直接把公式里的 $x^2$ 改为 $x^3$ 并点走结算
+  await ev(`(() => {
+    const td1 = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[1];
+    const mathWrap = td1.querySelector('.cm-md-math-source');
+    for (const node of mathWrap.childNodes) {
+      if (node.nodeType === 3 && node.data === 'x^2') node.data = 'x^3';
+    }
+  })()`)
+  const cellOtherPt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[1].children[0]`)
+  await click(cellOtherPt.x, cellOtherPt.y)
+  await sleep(350)
+  report.check('在显形态直接修改公式源码 x^2 → x^3 后失焦写回 Markdown 源码并重渲染',
+    (await doc()).includes('$x^3$') && !(await doc()).includes('$x^2$'),
+    JSON.stringify(await doc()))
+
+  // 在显形态直接输入新字并按 Esc 退出编辑：验证普通打字不破坏原有标记
+  await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[1].children[0];
+    const r = document.createRange();
+    r.selectNodeContents(td);
+    r.collapse(false);
+    const s = window.getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+  })()`)
+  await type('格')
+  await app.press('Escape', 'Escape', 27)
+  await sleep(300)
+  report.check('显形编辑结束后，表格保持渲染且新增文字落回源码',
+    (await doc()).includes('普通格格'),
+    JSON.stringify(await doc()))
+
+  const errors = JSON.parse(await ev(`JSON.stringify(window.__verifyErrors ?? [])`))
+  report.check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))
+} finally {
+  app.stop()
+}
+report.summary()

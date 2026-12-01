@@ -10,14 +10,41 @@
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
 import { StateEffect, StateField } from '@codemirror/state'
 
+export const SEARCH_MATCH_DECO = Decoration.mark({ class: 'search-match' })
+export const SEARCH_CURRENT_DECO = Decoration.mark({ class: 'search-match-current' })
+
 /** 换掉当前的高亮集合。传 `Decoration.none` 就是清空。 */
 export const setSearchHighlight = StateEffect.define<DecorationSet>()
+
+/** 步进高亮（上一个 / 下一个）：只替换旧当前项与新当前项两个区间，O(log M)。 */
+export const moveSearchCurrent = StateEffect.define<{ prev: SearchMatch | null; next: SearchMatch | null }>()
 
 export const searchHighlightField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, tr) {
     for (const effect of tr.effects) {
       if (effect.is(setSearchHighlight)) return effect.value
+      if (effect.is(moveSearchCurrent)) {
+        const { prev, next } = effect.value
+        let updated = value
+        if (prev) {
+          updated = updated.update({
+            filter: (from, to) => !(from === prev.from && to === prev.to),
+            filterFrom: prev.from,
+            filterTo: prev.to,
+            add: [SEARCH_MATCH_DECO.range(prev.from, prev.to)],
+          })
+        }
+        if (next) {
+          updated = updated.update({
+            filter: (from, to) => !(from === next.from && to === next.to),
+            filterFrom: next.from,
+            filterTo: next.to,
+            add: [SEARCH_CURRENT_DECO.range(next.from, next.to)],
+          })
+        }
+        return updated
+      }
     }
     return value.map(tr.changes)
   },

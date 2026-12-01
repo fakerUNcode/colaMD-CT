@@ -55,6 +55,10 @@ function cleanElement(element: Element): void {
   }
 }
 
+let sharedParser: DOMParser | null = null
+const SANITIZE_CACHE_LIMIT = 256
+const sanitizeCache = new Map<string, DocumentFragment>()
+
 /**
  * 把一段 HTML 消毒成可以安全插进界面的片段。
  *
@@ -62,7 +66,14 @@ function cleanElement(element: Element): void {
  * 所以「先解析、再清理、最后才插入」这条路是安全的。
  */
 export function sanitizeHTML(value: string): DocumentFragment {
-  const parsed = new DOMParser().parseFromString(`<body>${value}</body>`, 'text/html')
+  const cached = sanitizeCache.get(value)
+  if (cached) {
+    sanitizeCache.delete(value)
+    sanitizeCache.set(value, cached)
+    return cached.cloneNode(true) as DocumentFragment
+  }
+  sharedParser ??= new DOMParser()
+  const parsed = sharedParser.parseFromString(`<body>${value}</body>`, 'text/html')
   const fragment = document.createDocumentFragment()
 
   const walk = (node: Node, parent: Node): void => {
@@ -82,7 +93,12 @@ export function sanitizeHTML(value: string): DocumentFragment {
   }
 
   walk(parsed.body, fragment)
-  return fragment
+  if (sanitizeCache.size >= SANITIZE_CACHE_LIMIT) {
+    const oldest = sanitizeCache.keys().next().value
+    if (oldest !== undefined) sanitizeCache.delete(oldest)
+  }
+  sanitizeCache.set(value, fragment)
+  return fragment.cloneNode(true) as DocumentFragment
 }
 
 /** 一个标签的消毒版本（行内 HTML：`<br>`、`<img>`、成对标签的开合各算一个）。 */

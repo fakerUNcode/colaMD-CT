@@ -53,6 +53,19 @@ function withPrintPalette(svg: string): string {
   return patched + svg.slice(tagEnd)
 }
 
+const MERMAID_CACHE_LIMIT = 200
+const mermaidSvgCache = new Map<string, string>()
+const mermaidInFlight = new Map<string, Promise<string>>()
+
+export function getCachedMermaid(code: string): string | null {
+  const key = 'S:' + code
+  const cached = mermaidSvgCache.get(key)
+  if (cached === undefined) return null
+  mermaidSvgCache.delete(key)
+  mermaidSvgCache.set(key, cached)
+  return cached
+}
+
 /**
  * 画一张图。`print` 给的是要离开这个文档的 SVG（Word 导出），配色内联进去。
  * 画不出来就 reject，调用方把代码块原样留着：宁可难看，不吞用户的字。
@@ -61,11 +74,37 @@ function withPrintPalette(svg: string): string {
  * 一篇只画了一个流程图的笔记不该为甘特图和雷达图付内存。
  */
 export async function renderMermaid(code: string, options: { print?: boolean } = {}): Promise<string> {
-  const { renderAsync } = await loadPele()
-  const { svg } = await renderAsync(code, {
-    fontFamily: DIAGRAM_FONT,
-    fontFamilyMono: DIAGRAM_MONO_FONT,
-  })
+  const screenKey = 'S:' + code
+  const cachedScreen = mermaidSvgCache.get(screenKey)
+  if (cachedScreen !== undefined) {
+    mermaidSvgCache.delete(screenKey)
+    mermaidSvgCache.set(screenKey, cachedScreen)
+    return options.print ? withPrintPalette(cachedScreen) : cachedScreen
+  }
+
+  let pending = mermaidInFlight.get(screenKey)
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const { renderAsync } = await loadPele()
+        const { svg } = await renderAsync(code, {
+          fontFamily: DIAGRAM_FONT,
+          fontFamilyMono: DIAGRAM_MONO_FONT,
+        })
+        if (mermaidSvgCache.size >= MERMAID_CACHE_LIMIT) {
+          const oldest = mermaidSvgCache.keys().next().value
+          if (oldest !== undefined) mermaidSvgCache.delete(oldest)
+        }
+        mermaidSvgCache.set(screenKey, svg)
+        return svg
+      } finally {
+        mermaidInFlight.delete(screenKey)
+      }
+    })()
+    mermaidInFlight.set(screenKey, pending)
+  }
+
+  const svg = await pending
   return options.print ? withPrintPalette(svg) : svg
 }
 

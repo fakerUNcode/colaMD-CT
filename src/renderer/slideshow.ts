@@ -9,7 +9,8 @@
 // 行藏起来。不克隆、不动编辑器的 DOM，所以主题排版、表格、公式、图与图片都原样到场，
 // 也没有第二个渲染器要同步。
 
-import { PAGE_CLASS_PREFIX, PAGE_START_CLASS } from './editor/live-preview'
+import { PAGE_CLASS_PREFIX, PAGE_START_CLASS, setPageClassesEffect } from './editor/live-preview'
+import { getEditorView } from './editor/editor'
 
 export type Page = {
   /** 页码，就是行装饰里的那个 N。 */
@@ -213,8 +214,13 @@ export function startSlideshow(next: SlideshowOptions = {}): boolean {
   const editor = editorElement()
   const root = documentRoot()
   if (!editor || !root) return false
+  const view = getEditorView()
+  if (view) view.dispatch({ effects: setPageClassesEffect.of(true) })
   const deck = pageNumbers(root)
-  if (deck.length === 0) return false
+  if (deck.length === 0) {
+    if (view) view.dispatch({ effects: setPageClassesEffect.of(false) })
+    return false
+  }
 
   pages = deck
   options = next
@@ -286,4 +292,6 @@ export function stopSlideshow(): void {
     const line = firstLineOf(lastShown)
     if (line) claimPage(line)
   }
+  const view = getEditorView()
+  if (view) view.dispatch({ effects: setPageClassesEffect.of(false) })
 }

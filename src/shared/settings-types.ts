@@ -20,6 +20,8 @@ export interface ImageSettings {
   namePattern: string
   /** 全局默认对齐方式（仅作用于独立行且未单独指定对齐的图片）。 */
   defaultAlign: ImageAlign
+  /** 全局默认缩放大小百分比（10–1000，100 = 原始大小/自动，仅作用于未单独指定宽度的图片）。 */
+  defaultScale: number
   /** 全局默认透明度（40–100，仅作用于未单独指定透明度的图片）。 */
   defaultOpacity: number
   /** 浅色/羊皮纸主题下自动开启白底融合（mix-blend-mode: multiply）。 */

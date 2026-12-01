@@ -845,6 +845,54 @@ body.panel-resizing {
   line-height: 1.4;
 }
 
+#outline-list button .outline-entry-label {
+  display: block;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#outline-list button .outline-entry-label code {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.9em;
+  background: var(--code-bg);
+  padding: 0 3px;
+  border-radius: 3px;
+}
+
+#outline-list button .outline-entry-label mark {
+  background: var(--highlight-bg, #fff3bf);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+#outline-list button .outline-entry-label .outline-inline-link {
+  color: var(--link-color);
+}
+
+#outline-list button .outline-entry-label .cm-md-math-inline {
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 1.15;
+}
+
+#outline-list button .outline-entry-label .katex {
+  font-size: 0.94em;
+}
+
+#outline-list button .outline-entry-label .cm-md-html-sub {
+  vertical-align: sub;
+  font-size: smaller;
+}
+
+#outline-list button .outline-entry-label .cm-md-html-sup {
+  vertical-align: super;
+  font-size: smaller;
+}
+
 #outline-list button.empty {
   color: var(--text-muted);
   cursor: default;
@@ -2545,5 +2593,31 @@ body.presenting #editor .cm-content svg {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+}
+
+.colamd-pref-scale-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.colamd-pref-scale-controls .colamd-slider {
+  flex: 1;
+}
+
+.colamd-pref-scale-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary, var(--text-muted, var(--text-color)));
+  font-size: 12px;
+}
+
+.colamd-pref-scale-input {
+  width: 64px !important;
+  padding: 4px 6px !important;
+  text-align: right;
+  font-family: 'SF Mono', 'Fira Code', Menlo, monospace;
+  font-size: 12px;
 }
 

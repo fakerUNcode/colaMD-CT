@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, dialog, Menu, shell, session, clipboard, screen, nativeTheme, nativeImage, net, ClipboardItem, autoUpdater as electronAutoUpdater } from 'electron'
 import { execFile } from 'child_process'
-import { autoUpdater } from 'electron-updater'
+import type { AppUpdater } from 'electron-updater'
 import { join, basename, dirname, extname, isAbsolute, resolve, relative, sep } from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { appendFile, readFile, writeFile, readdir, copyFile, mkdir, stat } from 'fs/promises'
@@ -224,11 +224,23 @@ try {
 // 关着的进 blank；此后 restoreOnLaunch 字段只剩归档意义，读写都走 startup。
 if (!recentStore.startup) recentStore.startup = recentStore.restoreOnLaunch ? 'restore' : 'blank'
 
-function persistRecentStore(): void {
-  try {
-    mkdir(dirname(recentStorePath), { recursive: true }).catch(() => {})
-    writeFileSync(recentStorePath, JSON.stringify(recentStore, null, 2), 'utf-8')
-  } catch { /* best effort */ }
+let recentPersistQueue: Promise<void> = Promise.resolve()
+
+function persistRecentStore(sync = false): void {
+  const payload = JSON.stringify(recentStore, null, 2)
+  if (sync) {
+    try {
+      mkdir(dirname(recentStorePath), { recursive: true }).catch(() => {})
+      writeFileSync(recentStorePath, payload, 'utf-8')
+    } catch { /* best effort */ }
+    return
+  }
+  recentPersistQueue = recentPersistQueue
+    .then(async () => {
+      await mkdir(dirname(recentStorePath), { recursive: true })
+      await writeFile(recentStorePath, payload, 'utf-8')
+    })
+    .catch(() => { /* best effort */ })
 }
 
 function pushRecentFile(filePath: string, rebuildMenu = false): void {
@@ -267,7 +279,7 @@ function setStartupMode(mode: StartupMode): void {
 /** 上次关闭的窗口打开过的全部文件（v2.7.25 会话恢复）。 */
 function persistLastSession(tabFiles: string[]): void {
   recentStore.lastSessionTabs = tabFiles.filter((p) => typeof p === 'string' && p.length > 0)
-  persistRecentStore()
+  persistRecentStore(true)
 }
 
 async function scanCustomThemes(): Promise<string[]> {
@@ -311,6 +323,7 @@ interface WindowState {
   // True once the window's opening document (if any) has been handed to the
   // renderer, i.e. tab-open requests can be processed safely.
   initialDocDelivered: boolean
+  onRendererReady: (() => void) | null
 }
 
 interface DocumentSnapshot {
@@ -339,7 +352,7 @@ const pendingDocumentStateRequests = new Map<string, PendingDocumentStateRequest
 function getState(win: BrowserWindow): WindowState {
   let state = windowStates.get(win.id)
   if (!state) {
-    state = { filePath: null, browsePath: null, watcher: null, isInternalSave: false, internalSaveCount: 0, lastKnownMtime: 0, lastInternalSaveContent: null, debounceTimer: null, siblingsTimer: null, dirty: false, closePromise: null, rendererReady: false, writeQueue: Promise.resolve(), closeAuthorized: false, tabFiles: [], pendingTabFiles: [], initialDocDelivered: false }
+    state = { filePath: null, browsePath: null, watcher: null, isInternalSave: false, internalSaveCount: 0, lastKnownMtime: 0, lastInternalSaveContent: null, debounceTimer: null, siblingsTimer: null, dirty: false, closePromise: null, rendererReady: false, writeQueue: Promise.resolve(), closeAuthorized: false, tabFiles: [], pendingTabFiles: [], initialDocDelivered: false, onRendererReady: null }
     windowStates.set(win.id, state)
   }
   return state
@@ -350,9 +363,9 @@ function getWinFromEvent(event: Electron.IpcMainInvokeEvent): BrowserWindow | nu
 }
 
 // Modification time of the file on disk, or 0 when it cannot be read.
-function fileMtimeMs(filePath: string): number {
+async function fileMtimeMsAsync(filePath: string): Promise<number> {
   try {
-    return statSync(filePath).mtimeMs
+    return (await stat(filePath)).mtimeMs
   } catch {
     return 0
   }
@@ -361,9 +374,9 @@ function fileMtimeMs(filePath: string): number {
 // True when the file changed after our own last read or write, meaning there is
 // an external edit this window has not seen yet. A 1ms tolerance absorbs
 // filesystem timestamp rounding.
-function fileChangedExternally(filePath: string, state: WindowState): boolean {
+async function fileChangedExternally(filePath: string, state: WindowState): Promise<boolean> {
   if (!state.lastKnownMtime || filePath !== state.filePath) return false
-  const diskMtime = fileMtimeMs(filePath)
+  const diskMtime = await fileMtimeMsAsync(filePath)
   if (!diskMtime) return false
   return diskMtime > state.lastKnownMtime + 1
 }
@@ -469,17 +482,16 @@ function createWindow(
     if (getState(win).rendererReady) {
       deliver()
     } else {
-      const poll = setInterval(() => {
-        if (win.isDestroyed() || getState(win).rendererReady) {
-          clearInterval(poll)
-          if (!win.isDestroyed()) deliver()
-        }
-      }, 30)
-      // Unstoppable safety net: never block delivery forever.
-      setTimeout(() => {
-        clearInterval(poll)
-        if (!win.isDestroyed() && !getState(win).initialDocDelivered) deliver()
+      const st = getState(win)
+      const fallback = setTimeout(() => {
+        st.onRendererReady = null
+        if (!win.isDestroyed() && !st.initialDocDelivered) deliver()
       }, 10_000)
+      st.onRendererReady = () => {
+        clearTimeout(fallback)
+        st.onRendererReady = null
+        if (!win.isDestroyed() && !st.initialDocDelivered) deliver()
+      }
     }
   })
 
@@ -568,13 +580,13 @@ function watchFile(win: BrowserWindow, state: WindowState): void {
     if (state.debounceTimer) clearTimeout(state.debounceTimer)
     state.debounceTimer = setTimeout(() => {
       readFile(filePath, 'utf-8')
-        .then((data) => {
+        .then(async (data) => {
           // Our own writes echo back through FSEvents long after the internal
           // save window closes; reloading them would revert the editor and
           // wipe anything typed since the save. Skip self-echoes.
           if (state.lastInternalSaveContent !== null && data === state.lastInternalSaveContent) return
           state.lastInternalSaveContent = null
-          state.lastKnownMtime = fileMtimeMs(filePath)
+          state.lastKnownMtime = await fileMtimeMsAsync(filePath)
           if (!win.isDestroyed()) win.webContents.send('file-changed', data)
         })
         .catch(() => { /* file mid-replace; a follow-up event will re-trigger */ })
@@ -673,7 +685,7 @@ function loadFileInWindow(win: BrowserWindow, filePath: string): Promise<void> {
       updateTitle(win)
       pushRecentFile(filePath, true)
       state.lastInternalSaveContent = data
-      state.lastKnownMtime = fileMtimeMs(filePath)
+      state.lastKnownMtime = await fileMtimeMsAsync(filePath)
       win.webContents.send('file-opened', { path: filePath, content: data, fileUrl: pathToFileURL(filePath).href })
     } catch {
       // Keep the current document when the selected file cannot be read.
@@ -798,7 +810,7 @@ function saveToPath(win: BrowserWindow, filePath: string, content: string, sourc
       state.isInternalSave = true
       await writeFile(filePath, content, 'utf-8')
       state.lastInternalSaveContent = content
-      state.lastKnownMtime = fileMtimeMs(filePath)
+      state.lastKnownMtime = await fileMtimeMsAsync(filePath)
       if (win.isDestroyed() || state.filePath !== sourcePath) return false
       state.filePath = filePath
       state.browsePath = dirname(filePath)
@@ -1077,7 +1089,7 @@ ipcMain.handle('activate-file', async (event, filePath: unknown) => {
       state.filePath = target
       state.browsePath = dirname(target)
       state.lastInternalSaveContent = data
-      state.lastKnownMtime = fileMtimeMs(target)
+      state.lastKnownMtime = await fileMtimeMsAsync(target)
       watchFile(win, state)
       updateTitle(win)
       pushRecentFile(target, true)
@@ -1166,7 +1178,7 @@ ipcMain.handle('save-file', async (event, content: string, expectedPath?: string
   // write: the watcher can miss it (an event during our own write is dropped as
   // a self-echo), so probe the mtime and let the user decide instead. A manual
   // save keeps the old behavior, because the user asked for it explicitly.
-  if (autosave && fileChangedExternally(filePath, state)) {
+  if (autosave && await fileChangedExternally(filePath, state)) {
     notifyExternalChange(win, filePath)
     return null
   }
@@ -2523,6 +2535,14 @@ function showUpdateMessage(options: Electron.MessageBoxOptions): Promise<Electro
   return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)
 }
 
+let cachedAutoUpdater: AppUpdater | null = null
+async function getAutoUpdater(): Promise<AppUpdater> {
+  if (cachedAutoUpdater) return cachedAutoUpdater
+  const mod = await import('electron-updater')
+  cachedAutoUpdater = mod.autoUpdater
+  return cachedAutoUpdater
+}
+
 async function checkForUpdates(manual = false): Promise<void> {
   if (!app.isPackaged) return
   if (macSignatureCheck) await macSignatureCheck
@@ -2532,7 +2552,7 @@ async function checkForUpdates(manual = false): Promise<void> {
   if (!manual && Date.now() - lastUpdateCheckAt() < UPDATE_CHECK_INTERVAL_MS) return
   manualUpdateCheck = manual
   try {
-    await autoUpdater.checkForUpdates()
+    await (await getAutoUpdater()).checkForUpdates()
     markUpdateChecked()
   } catch (error) {
     // The day is not spent when the check could not happen at all: a launch
@@ -2550,8 +2570,9 @@ async function checkForUpdates(manual = false): Promise<void> {
   }
 }
 
-function setupAutoUpdater(): void {
+async function setupAutoUpdater(): Promise<void> {
   if (!app.isPackaged) return
+  const autoUpdater = await getAutoUpdater()
 
   // 发现新版本就开始下（傻瓜式：不用等用户再点一次「更新」）；平时退出时若已
   // 下完则顺手装上。手动横幅上的「重试」按钮仍走 download-update。
@@ -2651,7 +2672,7 @@ ipcMain.handle('download-update', async () => {
   if (!app.isPackaged) return
   if (macSignatureCheck) await macSignatureCheck
   updateDownloadRequested = true
-  await autoUpdater.downloadUpdate()
+  await (await getAutoUpdater()).downloadUpdate()
 })
 
 ipcMain.handle('install-update', async () => {
@@ -2711,7 +2732,7 @@ ipcMain.handle('install-update', async () => {
         stagingDir: prepared.stagingDir,
         needsAdmin: check.needsAdmin,
       })
-      ;(autoUpdater as unknown as { closeServerIfExists?: () => void }).closeServerIfExists?.()
+      ;((await getAutoUpdater()) as unknown as { closeServerIfExists?: () => void }).closeServerIfExists?.()
       isQuitting = true
       app.quit()
       return { ok: true }
@@ -2732,7 +2753,7 @@ ipcMain.handle('install-update', async () => {
 
   // Windows / Linux / 已正式签名的 macOS：先放行退出守卫，再交给 electron-updater 重启安装
   isQuitting = true
-  autoUpdater.quitAndInstall(true, true)
+  ;(await getAutoUpdater()).quitAndInstall(true, true)
   return { ok: true }
 })
 
@@ -2785,8 +2806,6 @@ if (!hasSingleInstanceLock) {
 app.whenReady().then(() => {
   if (!hasSingleInstanceLock) return
   markStartup('app-ready')
-  ensureThemesDir()
-  buildMenu()
 
   // Check command line args for file paths
   const args = process.argv.slice(app.isPackaged ? 1 : 2)
@@ -2819,7 +2838,10 @@ app.whenReady().then(() => {
     createWindow()
   }
 
-  setupAutoUpdater()
+  ensureThemesDir()
+  buildMenu()
+  const updaterTimer = setTimeout(() => { void setupAutoUpdater() }, 1500)
+  updaterTimer.unref()
   void openChangelogOnceForVersion()
 
   app.on('activate', () => {
@@ -2865,7 +2887,9 @@ ipcMain.on('document-state-response', (event, requestId: unknown, snapshot: unkn
 ipcMain.on('renderer-ready', (event) => {
   const win = BrowserWindow.fromWebContents(event.sender)
   if (win) {
-    getState(win).rendererReady = true
+    const st = getState(win)
+    st.rendererReady = true
+    st.onRendererReady?.()
     // The renderer is listening now, so it can be told the state it cannot read
     // for itself: a window restored into full screen must not keep the traffic
     // light clearance.
@@ -3175,14 +3199,18 @@ ipcMain.handle('image-context-menu', (event, payload: ImageMenuRequest) => {
 // 表格列宽 sidecar：按文档路径分档。列宽是「看的感觉」，不是文档内容，
 // 所以绝不写进 md 文件（那会破坏「文件即所见」的字节纪律），单独存一份。
 const tableWidthsPath = join(app.getPath('userData'), 'table-widths.json')
+let tableWidthsCache: Record<string, Record<string, number[]>> | null = null
+let tableWidthsWriteQueue: Promise<void> = Promise.resolve()
 
 function readTableWidths(): Record<string, Record<string, number[]>> {
+  if (tableWidthsCache) return tableWidthsCache
   try {
     const parsed = JSON.parse(readFileSync(tableWidthsPath, 'utf-8')) as Record<string, Record<string, number[]>>
-    return parsed && typeof parsed === 'object' ? parsed : {}
+    tableWidthsCache = parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
-    return {}
+    tableWidthsCache = {}
   }
+  return tableWidthsCache
 }
 
 ipcMain.handle('table:get-widths', (_event, docPath: unknown) => {
@@ -3199,9 +3227,10 @@ ipcMain.handle('table:save-widths', (_event, docPath: unknown, widths: unknown) 
   if (keys.length > 50) {
     for (const key of keys.slice(0, keys.length - 50)) delete store[key]
   }
-  try {
-    writeFileSync(tableWidthsPath, JSON.stringify(store), 'utf-8')
-  } catch { /* 列宽存不下不值得一提 */ }
+  const payload = JSON.stringify(store)
+  tableWidthsWriteQueue = tableWidthsWriteQueue
+    .then(() => writeFile(tableWidthsPath, payload, 'utf-8'))
+    .catch(() => { /* 列宽存不下不值得一提 */ })
 })
 
 // Concurrent close events for the same window must share one prompt and save.

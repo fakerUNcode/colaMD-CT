@@ -521,6 +521,102 @@ export async function showPreferences(): Promise<void> {
     })
     defaultAlignRow.appendChild(defaultAlignSel)
 
+    // 默认缩放大小（10%–1000%，滑块与可编辑数字框双向联动，即时预览并写入设置）
+    const defaultScaleRow = document.createElement('div')
+    defaultScaleRow.className = 'colamd-slider-row'
+    const defaultScaleHead = document.createElement('div')
+    defaultScaleHead.className = 'colamd-slider-head'
+    const defaultScaleLabel = document.createElement('label')
+    defaultScaleLabel.textContent = zh ? '默认缩放大小' : 'Default scale'
+    const initialScale = typeof image.defaultScale === 'number' && Number.isFinite(image.defaultScale)
+      ? Math.min(1000, Math.max(10, Math.round(image.defaultScale)))
+      : 100
+    const scaleInputWrap = document.createElement('span')
+    scaleInputWrap.className = 'colamd-pref-scale-input-wrap'
+    const defaultScaleInput = document.createElement('input')
+    defaultScaleInput.type = 'number'
+    defaultScaleInput.min = '10'
+    defaultScaleInput.max = '1000'
+    defaultScaleInput.step = '1'
+    defaultScaleInput.className = 'colamd-pref-input colamd-pref-scale-input'
+    defaultScaleInput.dataset.role = 'default-image-scale-input'
+    defaultScaleInput.setAttribute('aria-label', zh ? '默认缩放大小百分比' : 'Default image scale percent')
+    defaultScaleInput.value = String(initialScale)
+    const scaleUnit = document.createElement('span')
+    scaleUnit.textContent = '%'
+    const defaultScaleReset = document.createElement('button')
+    defaultScaleReset.type = 'button'
+    defaultScaleReset.className = 'colamd-pref-inline-btn'
+    defaultScaleReset.dataset.role = 'default-image-scale-reset'
+    defaultScaleReset.textContent = zh ? '恢复默认' : 'Reset'
+    defaultScaleReset.disabled = initialScale === 100
+    scaleInputWrap.append(defaultScaleInput, scaleUnit, defaultScaleReset)
+    defaultScaleHead.append(defaultScaleLabel, scaleInputWrap)
+
+    const defaultScaleControls = document.createElement('div')
+    defaultScaleControls.className = 'colamd-pref-scale-controls'
+    const defaultScaleSlider = document.createElement('input')
+    defaultScaleSlider.type = 'range'
+    defaultScaleSlider.className = 'colamd-slider'
+    defaultScaleSlider.dataset.role = 'default-image-scale-slider'
+    defaultScaleSlider.min = '10'
+    defaultScaleSlider.max = '200'
+    defaultScaleSlider.step = '1'
+    defaultScaleSlider.value = String(Math.min(200, initialScale))
+    defaultScaleSlider.setAttribute('aria-label', zh ? '默认缩放大小滑块' : 'Default image scale slider')
+    defaultScaleControls.appendChild(defaultScaleSlider)
+    const defaultScaleHint = document.createElement('div')
+    defaultScaleHint.className = 'colamd-pref-hint'
+    defaultScaleHint.textContent = zh
+      ? '仅作用于未单独设置宽度的图片（100% 为原始/自动大小，支持输入 10–1000%）。'
+      : 'Applies only to images without explicit width (100% = auto/original, accepts 10–1000%).'
+    defaultScaleRow.append(defaultScaleHead, defaultScaleControls, defaultScaleHint)
+    displayBody.appendChild(defaultScaleRow)
+
+    const previewDefaultScale = (val: number): void => {
+      if (val === 100) {
+        document.documentElement.style.removeProperty('--colamd-img-default-scale')
+        document.body.classList.remove('colamd-img-has-default-scale', 'colamd-img-default-oversize')
+      } else {
+        document.documentElement.style.setProperty('--colamd-img-default-scale', `${val}%`)
+        document.body.classList.add('colamd-img-has-default-scale')
+        document.body.classList.toggle('colamd-img-default-oversize', val > 100)
+      }
+      defaultScaleReset.disabled = val === 100
+    }
+    const commitDefaultScale = (raw: number): void => {
+      const val = Number.isFinite(raw) ? Math.min(1000, Math.max(10, Math.round(raw))) : 100
+      defaultScaleInput.value = String(val)
+      defaultScaleSlider.value = String(Math.min(200, val))
+      previewDefaultScale(val)
+      applyDisplayPatch({ defaultScale: val })
+    }
+    defaultScaleSlider.addEventListener('input', () => {
+      const val = Math.min(1000, Math.max(10, Math.round(Number(defaultScaleSlider.value))))
+      defaultScaleInput.value = String(val)
+      previewDefaultScale(val)
+    })
+    defaultScaleSlider.addEventListener('change', () => {
+      commitDefaultScale(Number(defaultScaleSlider.value))
+    })
+    defaultScaleInput.addEventListener('input', () => {
+      const parsed = Number.parseFloat(defaultScaleInput.value)
+      if (!Number.isFinite(parsed) || parsed < 10 || parsed > 1000) return
+      const val = Math.round(parsed)
+      defaultScaleSlider.value = String(Math.min(200, val))
+      previewDefaultScale(val)
+    })
+    defaultScaleInput.addEventListener('change', () => {
+      commitDefaultScale(Number.parseFloat(defaultScaleInput.value))
+    })
+    defaultScaleInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        commitDefaultScale(Number.parseFloat(defaultScaleInput.value))
+      }
+    })
+    defaultScaleReset.addEventListener('click', () => commitDefaultScale(100))
+
     const defaultOpacityRow = document.createElement('div')
     defaultOpacityRow.className = 'colamd-slider-row'
     const defaultOpacityHead = document.createElement('div')
@@ -731,6 +827,13 @@ export async function showPreferences(): Promise<void> {
   save.className = 'math-modal-btn save'
   save.textContent = t.save
   save.addEventListener('click', () => {
+    const scaleEl = panes.image.querySelector<HTMLInputElement>('input[data-role="default-image-scale-input"]')
+    if (scaleEl) {
+      const parsed = Number.parseFloat(scaleEl.value)
+      if (Number.isFinite(parsed)) {
+        image.defaultScale = Math.min(1000, Math.max(10, Math.round(parsed)))
+      }
+    }
     const headersInput = providerFields.querySelector<HTMLInputElement>('input[data-role="headers"]')
     if (headersInput) {
       try {

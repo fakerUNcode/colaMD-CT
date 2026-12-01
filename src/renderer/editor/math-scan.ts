@@ -24,38 +24,108 @@ export interface MathRange {
   block: boolean
 }
 
-const isSpace = (ch: string | undefined): boolean => ch === undefined || /\s/.test(ch)
+const isSpaceCode = (code: number): boolean =>
+  code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11 || code === 160 || code === 0xFEFF
+  || (code >= 0x2000 && code <= 0x200A) || code === 0x2028 || code === 0x2029 || code === 0x202F || code === 0x205F || code === 0x3000
+
+const isSpace = (ch: string | undefined): boolean => ch === undefined || isSpaceCode(ch.charCodeAt(0))
 // 结尾 `$` 后面跟着数字，说明这更可能是「美元 5 元」而不是公式定界符。
 // 这一条是拦住 `$349`、`$1,299.99`、`$5 和 $6` 的关键。
-const isDigit = (ch: string | undefined): boolean => ch !== undefined && /[0-9０-９]/.test(ch)
-
-/**
- * 把排除区间的字符换成空格，长度与换行结构保持不变。
- * 这样后续扫描的偏移量可以直接当作原文下标使用，不必处处做映射。
- * 代码块、行内代码、属性区里的 `$` 就是这样被自动排除的。
- */
-function mask(text: string, excluded: Excluded[]): string {
-  if (excluded.length === 0) return text
-  const chars = text.split('')
-  for (const { from, to } of excluded) {
-    const start = Math.max(0, from)
-    const end = Math.min(chars.length, to)
-    for (let i = start; i < end; i++) {
-      if (chars[i] !== '\n') chars[i] = ' '
-    }
-  }
-  return chars.join('')
+const isDigitAt = (src: string, pos: number): boolean => {
+  if (pos < 0 || pos >= src.length) return false
+  const c = src.charCodeAt(pos)
+  return (c >= 48 && c <= 57) || (c >= 0xFF10 && c <= 0xFF19)
 }
 
-/** 从 from 起找下一个未被反斜杠转义的出现位置，找不到返回 -1。 */
-function findUnescaped(src: string, needle: string, from: number): number {
+/** 规范化排除区间：按起点排序并合并重叠区间，供零分配二分/指针查询。 */
+function normalizeExcluded(excluded: Excluded[]): Excluded[] {
+  if (excluded.length <= 1) return excluded
+  let sorted = true
+  for (let i = 1; i < excluded.length; i++) {
+    if (excluded[i].from < excluded[i - 1].from || excluded[i].from < excluded[i - 1].to) {
+      sorted = false
+      break
+    }
+  }
+  const list = sorted ? excluded : excluded.slice().sort((a, b) => a.from - b.from || a.to - b.to)
+  const merged: Excluded[] = []
+  for (const item of list) {
+    if (item.to <= item.from) continue
+    const last = merged[merged.length - 1]
+    if (last && item.from <= last.to) {
+      if (item.to > last.to) last.to = item.to
+    } else {
+      merged.push({ from: item.from, to: item.to })
+    }
+  }
+  return merged
+}
+
+/** 二分查询 pos 是否落在某个排除区间内（且原字符非换行）。 */
+function isPosExcluded(excluded: Excluded[], pos: number): boolean {
+  let lo = 0
+  let hi = excluded.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const e = excluded[mid]
+    if (pos < e.from) hi = mid - 1
+    else if (pos >= e.to) lo = mid + 1
+    else return true
+  }
+  return false
+}
+
+/** 查找第一个 e.to > pos 的排除区间索引。 */
+function firstExcludedAfter(excluded: Excluded[], pos: number): number {
+  let lo = 0
+  let hi = excluded.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (excluded[mid].to <= pos) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/** 读取带排除遮罩逻辑的字符码：排除区间内非 `\n` 一律视作空格(32)，与原 mask() 语义完全一致。 */
+function maskedCodeAt(src: string, excluded: Excluded[], pos: number): number {
+  const c = src.charCodeAt(pos)
+  if (c === 10 || excluded.length === 0) return c
+  return isPosExcluded(excluded, pos) ? 32 : c
+}
+
+function isMaskedSpaceAt(src: string, excluded: Excluded[], pos: number): boolean {
+  if (pos < 0 || pos >= src.length) return true
+  return isSpaceCode(maskedCodeAt(src, excluded, pos))
+}
+
+/** 从 from 起找下一个未被反斜杠转义且未被排除的出现位置，找不到返回 -1。 */
+function findUnescaped(src: string, excluded: Excluded[], needle: string, from: number): number {
   let i = from
-  while (i < src.length) {
-    if (src[i] === '\\') {
+  let exIdx = excluded.length > 0 ? firstExcludedAfter(excluded, i) : 0
+  const len = src.length
+  while (i < len) {
+    while (exIdx < excluded.length && excluded[exIdx].to <= i) exIdx++
+    if (exIdx < excluded.length && i >= excluded[exIdx].from) {
+      i = excluded[exIdx].to
+      continue
+    }
+    const ch = src.charCodeAt(i)
+    if (ch === 92 /* '\\' */) {
       i += 2
       continue
     }
-    if (src.startsWith(needle, i)) return i
+    if (src.startsWith(needle, i)) {
+      // 确保 needle 的后续字符（如第二个 `$`）也没落进 excluded
+      let ok = true
+      for (let k = 1; k < needle.length; k++) {
+        if (isPosExcluded(excluded, i + k)) {
+          ok = false
+          break
+        }
+      }
+      if (ok) return i
+    }
     i++
   }
   return -1
@@ -66,48 +136,77 @@ const lineEndAt = (src: string, pos: number): number => {
   return nl === -1 ? src.length : nl
 }
 
+/** 构造公式代码：若区间内包含排除范围则按原 mask() 规则将其中的非换行字符替换为空格。 */
+function sliceMasked(src: string, excluded: Excluded[], from: number, to: number): string {
+  if (excluded.length === 0) return src.slice(from, to)
+  let exIdx = firstExcludedAfter(excluded, from)
+  if (exIdx >= excluded.length || excluded[exIdx].from >= to) return src.slice(from, to)
+  let out = ''
+  let cursor = from
+  while (exIdx < excluded.length && excluded[exIdx].from < to) {
+    const e = excluded[exIdx]
+    const s = Math.max(from, e.from)
+    const end = Math.min(to, e.to)
+    if (s > cursor) out += src.slice(cursor, s)
+    for (let k = s; k < end; k++) out += src.charCodeAt(k) === 10 ? '\n' : ' '
+    cursor = end
+    exIdx++
+  }
+  if (cursor < to) out += src.slice(cursor, to)
+  return out
+}
+
 /**
  * 扫描一整篇文本，返回所有公式区间。
  * excluded 里的区间会被当成空白，用于排除代码块与属性区。
  */
 export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
-  const src = mask(text, excluded)
+  if (text.indexOf('$') === -1 && text.indexOf('\\') === -1) return []
+  const normExcluded = normalizeExcluded(excluded)
   const out: MathRange[] = []
-  const len = src.length
+  const len = text.length
   let i = 0
+  let exIdx = 0
 
   while (i < len) {
-    const ch = src[i]
-
-    // LaTeX 定界符 `\[...\]`（块）与 `\(...\)`（行内）：GPT 等模型默认这样输出
-    if (ch === '\\' && (src[i + 1] === '[' || src[i + 1] === '(')) {
-      const hit = scanLatexDelim(src, i)
-      if (hit) {
-        out.push(hit)
-        i = hit.to
-        continue
-      }
+    while (exIdx < normExcluded.length && normExcluded[exIdx].to <= i) exIdx++
+    if (exIdx < normExcluded.length && i >= normExcluded[exIdx].from) {
+      i = normExcluded[exIdx].to
+      continue
     }
 
-    // 反斜杠转义：`\$` 永远只是字面的美元符号，跳过它和它后面的那个字符
-    if (ch === '\\') {
+    const code = text.charCodeAt(i)
+
+    // LaTeX 定界符 `\[...\]`（块）与 `\(...\)`（行内）：GPT 等模型默认这样输出
+    if (code === 92 /* '\\' */) {
+      const nextCode = maskedCodeAt(text, normExcluded, i + 1)
+      if (nextCode === 91 /* '[' */ || nextCode === 40 /* '(' */) {
+        const hit = scanLatexDelim(text, normExcluded, i)
+        if (hit) {
+          out.push(hit)
+          i = hit.to
+          continue
+        }
+      }
+      // 反斜杠转义：`\$` 永远只是字面的美元符号，跳过它和它后面的那个字符
       i += 2
       continue
     }
-    if (ch !== '$') {
+
+    if (code !== 36 /* '$' */) {
       i++
       continue
     }
 
     // 块公式 `$$...$$`：跨行合法
-    if (src[i + 1] === '$') {
-      const close = findUnescaped(src, '$$', i + 2)
+    if (maskedCodeAt(text, normExcluded, i + 1) === 36) {
+      const close = findUnescaped(text, normExcluded, '$$', i + 2)
       if (close !== -1 && close > i + 2) {
         out.push({
           from: i,
           to: close + 2,
-          code: src.slice(i + 2, close),
-          block: isLineStart(src, i) && isLineEnd(src, close + 1),
+          code: sliceMasked(text, normExcluded, i + 2, close),
+          block: isLineStart(text, normExcluded, i) && isLineEnd(text, normExcluded, close + 1),
         })
         i = close + 2
         continue
@@ -117,25 +216,46 @@ export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
     }
 
     // 行内公式 `$...$`。开头的 `$` 后面必须紧跟非空白字符
-    if (isSpace(src[i + 1])) {
+    if (isMaskedSpaceAt(text, normExcluded, i + 1)) {
       i++
       continue
     }
 
-    const lineEnd = lineEndAt(src, i)
+    const lineEnd = lineEndAt(text, i)
     let close = -1
     let j = i + 1
+    let innerExIdx = normExcluded.length > 0 ? firstExcludedAfter(normExcluded, j) : 0
     while (j < lineEnd) {
-      if (src[j] === '\\') {
+      while (innerExIdx < normExcluded.length && normExcluded[innerExIdx].to <= j) innerExIdx++
+      if (innerExIdx < normExcluded.length && j >= normExcluded[innerExIdx].from) {
+        j = Math.min(lineEnd, normExcluded[innerExIdx].to)
+        continue
+      }
+      const jc = text.charCodeAt(j)
+      if (jc === 92 /* '\\' */) {
         j += 2
         continue
       }
-      if (src[j] === '$') {
+      if (jc === 36 /* '$' */) {
         // 结尾的 `$` 前面必须紧邻非空白，后面不能是数字
-        const okPrev = !isSpace(src[j - 1])
-        const okNext = !isDigit(src[j + 1])
+        const okPrev = !isMaskedSpaceAt(text, normExcluded, j - 1)
+        const okNext = !(normExcluded.length > 0 && isPosExcluded(normExcluded, j + 1) ? false : isDigitAt(text, j + 1))
         // 区间里若还夹着未转义的 `$`，说明配对不可靠，放弃这一次开头
-        const ambiguous = src.slice(i + 1, j).includes('$')
+        // 由于前面循环是逐字从 i+1 推进且跳过转义与 excluded，若有未转义 `$` 会更早遇到并停下；
+        // 但若之前因 okPrev/okNext 不合法继续往下，则区间内仍可能包含未转义 `$`，与原版 slice().includes('$') 对齐
+        let ambiguous = false
+        const dollarPos = text.indexOf('$', i + 1)
+        if (dollarPos !== -1 && dollarPos < j) {
+          // 与旧版 mask() 后 slice(i + 1, j).includes('$') 精确一致：排除掉被 excluded 遮掉的 `$`
+          let k = dollarPos
+          while (k !== -1 && k < j) {
+            if (!isPosExcluded(normExcluded, k)) {
+              ambiguous = true
+              break
+            }
+            k = text.indexOf('$', k + 1)
+          }
+        }
         if (okPrev && okNext && !ambiguous) {
           close = j
           break
@@ -151,8 +271,8 @@ export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
     out.push({
       from: i,
       to: close + 1,
-      code: src.slice(i + 1, close),
-      block: isLineStart(src, i) && isLineEnd(src, close),
+      code: sliceMasked(text, normExcluded, i + 1, close),
+      block: isLineStart(text, normExcluded, i) && isLineEnd(text, normExcluded, close),
     })
     i = close + 1
   }
@@ -172,28 +292,43 @@ const LATEX_SIGNAL = /\\[A-Za-z]|[\^_=<>{}]|\d\s*[+\-*/]\s*\d/
  * 从 pos（一个反斜杠）起尝试识别 `\[...\]` 或 `\(...\)`，失败返回 null。
  * 块形式的 `\[` 可以跨行，但不跨空行；行内形式只能在一行内。内容必须有公式信号。
  */
-function scanLatexDelim(src: string, pos: number): MathRange | null {
+function scanLatexDelim(src: string, excluded: Excluded[], pos: number): MathRange | null {
   const open = src[pos + 1]
-  const close = open === '[' ? '\\]' : '\\)'
+  const closeChar = open === '[' ? ']' : ')'
   const bodyStart = pos + 2
   let end = -1
   let j = bodyStart
-  while (j < src.length) {
-    if (src[j] === '\\' && src.startsWith(close, j)) {
-      end = j
-      break
+  let exIdx = excluded.length > 0 ? firstExcludedAfter(excluded, j) : 0
+  const len = src.length
+  while (j < len) {
+    while (exIdx < excluded.length && excluded[exIdx].to <= j) exIdx++
+    if (exIdx < excluded.length && j >= excluded[exIdx].from) {
+      if (open === '(' && src.indexOf('\n', j) !== -1 && src.indexOf('\n', j) < excluded[exIdx].to) return null
+      if (open === '[') {
+        const nl = src.indexOf('\n', j)
+        if (nl !== -1 && nl < excluded[exIdx].to && /^\n[ \t]*\n/.test(sliceMasked(src, excluded, nl, Math.min(len, nl + 256)))) {
+          return null
+        }
+      }
+      j = excluded[exIdx].to
+      continue
     }
-    if (src[j] === '\\') {
+    const ch = src.charCodeAt(j)
+    if (ch === 92 /* '\\' */) {
+      if (maskedCodeAt(src, excluded, j + 1) === closeChar.charCodeAt(0)) {
+        end = j
+        break
+      }
       j += 2
       continue
     }
-    if (open === '(' && src[j] === '\n') return null
-    if (open === '[' && src[j] === '\n' && /^\n[ \t]*\n/.test(src.slice(j, j + 256))) return null
+    if (open === '(' && ch === 10) return null
+    if (open === '[' && ch === 10 && /^\n[ \t]*\n/.test(sliceMasked(src, excluded, j, Math.min(len, j + 256)))) return null
     j++
   }
   if (end === -1) return null
 
-  const code = src.slice(bodyStart, end)
+  const code = sliceMasked(src, excluded, bodyStart, end)
   if (!code.trim()) return null
   // 行内形式：开头后不能紧跟空白，结尾前不能紧贴空白（与 `$...$` 的规则一致）
   if (open === '(' && (isSpace(code[0]) || isSpace(code[code.length - 1]))) return null
@@ -206,27 +341,33 @@ function scanLatexDelim(src: string, pos: number): MathRange | null {
 
   return {
     from: pos,
-    to: end + close.length,
+    to: end + 2,
     code,
-    block: open === '[' && isLineStart(src, pos) && isLineEnd(src, end + close.length - 1),
+    block: open === '[' && isLineStart(src, excluded, pos) && isLineEnd(src, excluded, end + 1),
   }
 }
 
 /** pos 之前到行首之间是否只有空白（含 pos 位于行首的情形）。 */
-function isLineStart(src: string, pos: number): boolean {
+function isLineStart(src: string, excluded: Excluded[], pos: number): boolean {
   let i = pos - 1
-  while (i >= 0 && src[i] !== '\n') {
-    if (!/[ \t]/.test(src[i])) return false
+  while (i >= 0) {
+    const c = src.charCodeAt(i)
+    if (c === 10) break
+    const mc = excluded.length > 0 && isPosExcluded(excluded, i) ? 32 : c
+    if (mc !== 32 && mc !== 9) return false
     i--
   }
   return true
 }
 
 /** pos 之后到行尾之间是否只有空白（含 pos 位于行尾的情形）。 */
-function isLineEnd(src: string, pos: number): boolean {
+function isLineEnd(src: string, excluded: Excluded[], pos: number): boolean {
   let i = pos + 1
-  while (i < src.length && src[i] !== '\n') {
-    if (!/[ \t]/.test(src[i])) return false
+  while (i < src.length) {
+    const c = src.charCodeAt(i)
+    if (c === 10) break
+    const mc = excluded.length > 0 && isPosExcluded(excluded, i) ? 32 : c
+    if (mc !== 32 && mc !== 9) return false
     i++
   }
   return true

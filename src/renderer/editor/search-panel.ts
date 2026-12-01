@@ -11,7 +11,7 @@
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
 import { RangeSetBuilder, type StateEffect } from '@codemirror/state'
 import { getEditorView } from './editor'
-import { setSearchHighlight, setSearchState, type SearchMatch } from './search-highlight'
+import { setSearchHighlight, moveSearchCurrent, setSearchState, SEARCH_MATCH_DECO, SEARCH_CURRENT_DECO, type SearchMatch } from './search-highlight'
 import { getUiLanguage, type UiLanguage } from '../ui-language'
 
 function escapeRegExp(value: string): string {
@@ -317,16 +317,29 @@ export class SearchPanel {
    */
   private highlight(view: NonNullable<ReturnType<typeof getEditorView>>, scroll = false): void {
     const builder = new RangeSetBuilder<Decoration>()
-    this.matches.forEach((match, index) => {
-      const className = index === this.currentIndex ? 'search-match-current' : 'search-match'
-      builder.add(match.from, match.to, Decoration.mark({ class: className }))
-    })
+    for (let index = 0; index < this.matches.length; index++) {
+      const match = this.matches[index]
+      builder.add(match.from, match.to, index === this.currentIndex ? SEARCH_CURRENT_DECO : SEARCH_MATCH_DECO)
+    }
     const effects: StateEffect<unknown>[] = [
       setSearchHighlight.of(builder.finish()),
       setSearchState.of({ matches: this.matches, current: this.currentIndex }),
     ]
     const current = this.matches[this.currentIndex]
     if (scroll && current) effects.push(EditorView.scrollIntoView(current.from, { y: 'center' }))
+    view.dispatch({ effects })
+  }
+
+  private stepHighlight(
+    view: NonNullable<ReturnType<typeof getEditorView>>,
+    prevMatch: SearchMatch | null,
+    nextMatch: SearchMatch | null,
+  ): void {
+    const effects: StateEffect<unknown>[] = [
+      moveSearchCurrent.of({ prev: prevMatch, next: nextMatch }),
+      setSearchState.of({ matches: this.matches, current: this.currentIndex }),
+    ]
+    if (nextMatch) effects.push(EditorView.scrollIntoView(nextMatch.from, { y: 'center' }))
     view.dispatch({ effects })
   }
 
@@ -338,7 +351,9 @@ export class SearchPanel {
 
   private next(): void {
     if (this.matches.length === 0) return
+    const prevMatch = this.matches[this.currentIndex] ?? null
     this.currentIndex = (this.currentIndex + 1) % this.matches.length
+    const nextMatch = this.matches[this.currentIndex] ?? null
     const sourceEditor = this.getSourceEditor()
     if (sourceEditor) {
       this.selectSourceMatch(sourceEditor)
@@ -347,13 +362,15 @@ export class SearchPanel {
     }
 
     const view = getEditorView()
-    if (view) this.highlight(view, true)
+    if (view) this.stepHighlight(view, prevMatch, nextMatch)
     this.updateCount()
   }
 
   private prev(): void {
     if (this.matches.length === 0) return
+    const prevMatch = this.matches[this.currentIndex] ?? null
     this.currentIndex = (this.currentIndex - 1 + this.matches.length) % this.matches.length
+    const nextMatch = this.matches[this.currentIndex] ?? null
     const sourceEditor = this.getSourceEditor()
     if (sourceEditor) {
       this.selectSourceMatch(sourceEditor)
@@ -362,7 +379,7 @@ export class SearchPanel {
     }
 
     const view = getEditorView()
-    if (view) this.highlight(view, true)
+    if (view) this.stepHighlight(view, prevMatch, nextMatch)
     this.updateCount()
   }
 
