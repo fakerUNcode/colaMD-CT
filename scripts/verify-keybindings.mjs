@@ -87,8 +87,9 @@ const hintsOf = async (app, ...labels) => {
     const bindingOf = (label) => app.ev(`(() => { const row = [...document.querySelectorAll('.colamd-pref-key-row')].find((r) => r.querySelector('.colamd-pref-key-name')?.textContent === ${JSON.stringify(label)}); return row ? row.querySelector('.colamd-pref-key-binding').textContent : null })()`)
     const conflictOf = (label) => app.ev(`(() => { const row = [...document.querySelectorAll('.colamd-pref-key-row')].find((r) => r.querySelector('.colamd-pref-key-name')?.textContent === ${JSON.stringify(label)}); return row ? row.querySelector('.colamd-pref-key-binding').classList.contains('conflict') : null })()`)
     const clickBinding = (label) => app.ev(`(() => { const row = [...document.querySelectorAll('.colamd-pref-key-row')].find((r) => r.querySelector('.colamd-pref-key-name')?.textContent === ${JSON.stringify(label)}); const button = row && row.querySelector('.colamd-pref-key-binding'); if (!button) return false; button.focus(); button.click(); return true })()`)
+    const MOD = process.platform === 'darwin' ? 'Cmd' : 'Ctrl'
     const before = await hintsOf(app, '加粗')
-    report.check('B 默认：模块菜单提示加粗 Ctrl+B', before['加粗'] === 'Ctrl+B', JSON.stringify(before))
+    report.check(`B 默认：模块菜单提示加粗 ${MOD}+B`, before['加粗'] === `${MOD}+B`, JSON.stringify(before))
 
     await app.ev(`document.getElementById('app-menu-btn-more').click()`)
     await sleep(300)
@@ -96,7 +97,7 @@ const hintsOf = async (app, ...labels) => {
     await sleep(500)
     await app.ev(`(() => { const item = [...document.querySelectorAll('.colamd-pref-nav-item')].find((button) => /快捷键|Shortcut/i.test(button.textContent)); item.click(); return true })()`)
     await sleep(200)
-    report.check('B 设置页的默认键位写成人看的形式（Ctrl+B，不是 CmdOrCtrl+B）', (await bindingOf('加粗')) === 'Ctrl+B', String(await bindingOf('加粗')))
+    report.check(`B 设置页的默认键位写成人看的形式（${MOD}+B，不是 CmdOrCtrl+B）`, (await bindingOf('加粗')) === `${MOD}+B`, String(await bindingOf('加粗')))
 
     // B1：没有修饰键的组合：提示之后继续等，原来的键位还看得见
     await clickBinding('加粗')
@@ -104,11 +105,11 @@ const hintsOf = async (app, ...labels) => {
     report.check('B1 只按一个字母：提示「需含修饰键」，捕获没有结束', (await bindingOf('加粗')) === '需含 Ctrl/Cmd 或 Alt 修饰', String(await bindingOf('加粗')))
     // B2：接着按 Ctrl+Shift+6：捕获到完整的组合
     await combo(app, 'Ctrl+Shift+6')
-    report.check('B2 再按 Ctrl+Shift+6：捕获到完整的组合', (await bindingOf('加粗')) === 'Ctrl+Shift+6', String(await bindingOf('加粗')))
+    report.check('B2 再按 Ctrl+Shift+6：捕获到完整的组合', (await bindingOf('加粗')) === `${MOD}+Shift+6`, String(await bindingOf('加粗')))
     // B3：换一个：Ctrl+G
     await clickBinding('加粗')
     await combo(app, 'Ctrl+G')
-    report.check('B3 捕获 Ctrl+G', (await bindingOf('加粗')) === 'Ctrl+G', String(await bindingOf('加粗')))
+    report.check('B3 捕获 Ctrl+G', (await bindingOf('加粗')) === `${MOD}+G`, String(await bindingOf('加粗')))
     // B4：把斜体也绑到 Ctrl+G → 两条都标成冲突（按归一后的键比）
     await clickBinding('斜体')
     await combo(app, 'Ctrl+G')
@@ -116,7 +117,7 @@ const hintsOf = async (app, ...labels) => {
     await clickBinding('斜体')
     // B5：退格 = 解绑
     await app.press('Backspace', 'Backspace', 8)
-    report.check('B5 退格：解绑，显示「未绑定」', (await bindingOf('斜体')) !== 'Ctrl+G' && (await conflictOf('加粗')) === false, String(await bindingOf('斜体')))
+    report.check('B5 退格：解绑，显示「未绑定」', (await bindingOf('斜体')) !== `${MOD}+G` && (await conflictOf('加粗')) === false, String(await bindingOf('斜体')))
 
     // 保存
     await app.ev(`(() => { const save = [...document.querySelectorAll('.colamd-pref-footer .math-modal-btn')].find((button) => /保存|Save/.test(button.textContent)); save.click(); return true })()`)
@@ -125,7 +126,7 @@ const hintsOf = async (app, ...labels) => {
     report.check('B6 保存后写进设置（平台中立的 CmdOrCtrl+G）', settings.bold === 'CmdOrCtrl+G', JSON.stringify(settings))
 
     const hints = await hintsOf(app, '加粗', '斜体')
-    report.check('B7 保存后模块菜单提示跟着变（加粗 Ctrl+G，斜体不再有提示）', hints['加粗'] === 'Ctrl+G' && hints['斜体'] === '', JSON.stringify(hints))
+    report.check(`B7 保存后模块菜单提示跟着变（加粗 ${MOD}+G，斜体不再有提示）`, hints['加粗'] === `${MOD}+G` && hints['斜体'] === '', JSON.stringify(hints))
 
     // 新键生效、旧键失效
     await app.setDoc('甲乙丙\n\n尾')

@@ -39,6 +39,8 @@ const MARKER_DECO = Decoration.mark({ class: 'cm-md-marker' })
 const STRONG_DECO = Decoration.mark({ class: 'cm-md-strong' })
 const EM_DECO = Decoration.mark({ class: 'cm-md-em' })
 const STRIKE_DECO = Decoration.mark({ class: 'cm-md-strike' })
+const SUP_DECO = Decoration.mark({ class: 'cm-md-html-sup' })
+const SUB_DECO = Decoration.mark({ class: 'cm-md-html-sub' })
 const INLINECODE_DECO = Decoration.mark({ class: 'cm-md-inlinecode' })
 const HIGHLIGHT_DECO = Decoration.mark({ class: 'cm-md-highlight' })
 const CODEINFO_DECO = Decoration.mark({ class: 'cm-md-codeinfo' })
@@ -467,11 +469,15 @@ const EXTRA_EXCL_END_VAL = new MarkerValue(true)
 const TABLE_VAL = new MarkerValue(false)
 const SEARCH_TARGET_VAL = new MarkerValue(false)
 
+const LOOSE_EMPHASIS_NODES = new Set(['Emphasis', 'StrongEmphasis', 'Strikethrough'])
+
 /** 基于 RangeSet 的 O(log N) 选区披露指纹。 */
 function revealKeyOf(state: EditorState, extras: RangeSet<MarkerValue>): string {
   if (!revealEnabled(state)) return ''
+  const loose = dialectOf(state).looseEmphasis
   const parts: string[] = []
   const visit = (name: string, from: number, to: number, node: SyntaxNode): void => {
+    if (loose && LOOSE_EMPHASIS_NODES.has(name)) return
     if (REVEAL_NODES.has(name) && constructRevealed(state, node)) parts.push(`${name}:${from}:${to}`)
   }
   const sel = state.selection.main
@@ -1003,57 +1009,32 @@ const isWsCode = (c: number): boolean =>
 const isAsciiWordCode = (c: number): boolean =>
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95
 
-interface LoosePairSpec {
-  delim: string
-  cls: string
-  wordGuard: boolean
-  content?: RegExp
-}
-
 const SCRIPT_CONTENT = /^[A-Za-z0-9+-]{1,10}$/
 
-const LOOSE_SPECS: LoosePairSpec[] = [
-  { delim: '**', cls: 'cm-md-strong', wordGuard: false },
-  { delim: '__', cls: 'cm-md-strong', wordGuard: true },
-  { delim: '~~', cls: 'cm-md-strike', wordGuard: false },
-  { delim: '*', cls: 'cm-md-em', wordGuard: false },
-  { delim: '_', cls: 'cm-md-em', wordGuard: true },
-  { delim: '^', cls: 'cm-md-html-sup', wordGuard: false, content: SCRIPT_CONTENT },
-  { delim: '~', cls: 'cm-md-html-sub', wordGuard: false, content: SCRIPT_CONTENT },
-]
-
-interface LoosePair {
+interface UnifiedPair {
   from: number
   to: number
   openFrom: number
   closeFrom: number
-  delim: string
   d: number
-  cls: string
-  openClaim: number
-  closeClaim: number
-  sameNode: boolean
-  repair: boolean
+  deco: Decoration
 }
 
-interface EmphasisNode {
+interface DelimRun {
+  char: string
+  /** 在 LogicalPara.text 中的起始下标 */
   from: number
-  to: number
-  openMark: { from: number; to: number } | null
-  closeMark: { from: number; to: number } | null
-}
-
-function markClaimIndex(emphasis: EmphasisNode[]): Map<number, { node: number; side: 'open' | 'close'; len: number }> {
-  const index = new Map<number, { node: number; side: 'open' | 'close'; len: number }>()
-  for (let i = 0; i < emphasis.length; i++) {
-    const node = emphasis[i]
-    if (node.openMark) index.set(node.openMark.from, { node: i, side: 'open', len: node.openMark.to - node.openMark.from })
-    if (node.closeMark) index.set(node.closeMark.from, { node: i, side: 'close', len: node.closeMark.to - node.closeMark.from })
-  }
-  return index
+  len: number
+  regionKey: string
+  openOk: boolean
+  closeOk: boolean
+  usedClose: number
+  usedOpen: number
 }
 
 interface LogicalPara {
+  from: number
+  to: number
   text: string
   /** 为 null 时表示单行零拷贝，逻辑位置 i 即 baseOffset + i。 */
   map: number[] | null
@@ -1064,6 +1045,8 @@ function logicalParagraph(state: EditorState, para: { from: number; to: number }
   const firstLine = state.doc.lineAt(para.from)
   if (firstLine.to >= para.to) {
     return {
+      from: para.from,
+      to: para.to,
       text: state.doc.sliceString(para.from, para.to),
       map: null,
       baseOffset: para.from,
@@ -1093,7 +1076,7 @@ function logicalParagraph(state: EditorState, para: { from: number; to: number }
       break
     }
   }
-  return { text: parts.join(''), map, baseOffset: para.from }
+  return { from: para.from, to: para.to, text: parts.join(''), map, baseOffset: para.from }
 }
 
 const LOOSE_TRIGGER_RE = /[*_~^]/
@@ -1118,207 +1101,162 @@ function buildOverlapChecker(spans: readonly { from: number; to: number }[]): (f
   }
 }
 
-function emphasisNodeKey(node: { from: number; to: number }): string {
-  return `${node.from}:${node.to}`
+function pairDecoFor(char: string, len: number): Decoration {
+  if (char === '*' || char === '_') return len === 2 ? STRONG_DECO : EM_DECO
+  if (char === '~') return len === 2 ? STRIKE_DECO : SUB_DECO
+  return SUP_DECO
 }
 
 /**
- * 栈式扫描段落里的宽松定界符配对：
- *   - 跳过所有不透明区间（行内代码、公式、链接地址、HTML 标签、转义、实体等），避免其中的星号/下划线串扰后续配对；
- *   - 采用最近开侧出栈匹配，孤立定界符或未闭合星号不会把整段后面的加粗/斜体全部错位。
+ * 统一区域感知栈式定界符匹配器（默认宽松模式唯一强调真相）：
+ *   - 与表格单元格行内渲染器（cell-inline.ts）保持一致规则，支持 `*`/`**`/`***`/`_`/`__`/`___`/`~~`/`~`/`^` 任意嵌套；
+ *   - 跳过所有不透明区间（行内代码、公式、链接地址、自动链接、HTML 标签、图片、转义、实体、注释）；
+ *   - 尊重区域围栏（链接文字、成对 HTML 标签、高亮内部），定界符不跨区配对；
+ *   - 结合 CommonMark 3 倍数词内护栏，正确处理 `**粗体里的*“斜体”*文字**`、`*斜体里的**“粗体”**文字*`、`***粗斜（括号）***未加粗***粗斜2（括号）***` 等所有引用块/正文嵌套场景；
+ *   - 每对定界符成对原子输出，彻底消除 Lezer 错配导致的未加粗句误亮与孤立标记。
  */
-function enumerateLoosePairs(
+function pairParagraphDelimiters(
   lp: LogicalPara,
-  claims: Map<number, { node: number; side: 'open' | 'close'; len: number }>,
   isOpaque: (from: number, to: number) => boolean,
-  onPair: (pair: LoosePair) => boolean,
-): void {
+  regionSpans: readonly Range[],
+): UnifiedPair[] {
   const { text, map, baseOffset } = lp
-  if (!LOOSE_TRIGGER_RE.test(text)) return
-  const len = text.length
-  const escaped = (index: number): boolean => {
+  if (!LOOSE_TRIGGER_RE.test(text)) return []
+  const n = text.length
+  const docPos = (idx: number): number => (map ? map[idx] : baseOffset + idx)
+  const escaped = (idx: number): boolean => {
     let backslashes = 0
-    for (let k = index - 1; k >= 0 && text.charCodeAt(k) === 92; k--) backslashes++
+    for (let k = idx - 1; k >= 0 && text.charCodeAt(k) === 92; k--) backslashes++
     return (backslashes & 1) === 1
   }
-  const claimAt = (pos: number, d: number): number => {
-    const hit = claims.get(pos)
-    return hit && hit.len === d ? hit.node : -1
+
+  const localRegions = regionSpans.length === 0
+    ? []
+    : regionSpans.filter((r) => r.to > lp.from && r.from < lp.to)
+  const regionKeyAt = (pos: number): string => {
+    if (localRegions.length === 0) return ''
+    let key = ''
+    for (let idx = 0; idx < localRegions.length; idx++) {
+      const r = localRegions[idx]
+      if (r.from <= pos && pos < r.to) key += key ? `,${idx}` : `${idx}`
+    }
+    return key
   }
 
-  for (const spec of LOOSE_SPECS) {
-    const d = spec.delim.length
-    if (text.indexOf(spec.delim) < 0) continue
-    const headCode = spec.delim.charCodeAt(0)
-    const openStack: number[] = []
+  const pairs: UnifiedPair[] = []
+  const stack: DelimRun[] = []
+  let i = 0
+  while (i < n) {
+    const ch = text[i]
+    if (ch !== '*' && ch !== '_' && ch !== '~' && ch !== '^') {
+      i++
+      continue
+    }
+    if (escaped(i)) {
+      i++
+      continue
+    }
+    const from = i
+    while (i < n && text[i] === ch) i++
+    const len = i - from
+    if ((ch === '~' && len > 2) || (ch === '^' && len !== 1)) continue
+    const runDocFrom = docPos(from)
+    if (isOpaque(runDocFrom, runDocFrom + len)) continue
 
-    let i = 0
-    while (i + d <= len) {
-      if (
-        text.charCodeAt(i) !== headCode
-        || (i > 0 && text.charCodeAt(i - 1) === headCode)
-        || (d === 2 && text.charCodeAt(i + 1) !== headCode)
-        || (i + d < len && text.charCodeAt(i + d) === headCode)
-        || escaped(i)
-      ) {
-        i++
-        continue
-      }
-      const docFrom = map ? map[i] : baseOffset + i
-      if (isOpaque(docFrom, docFrom + d)) {
-        i += d
-        continue
-      }
-      const beforeWs = i === 0 || isWsCode(text.charCodeAt(i - 1))
-      const afterWs = i + d >= len || isWsCode(text.charCodeAt(i + d))
-      const openOk = !afterWs && !(spec.wordGuard && i > 0 && isAsciiWordCode(text.charCodeAt(i - 1)))
-      const closeOk = !beforeWs && !(spec.wordGuard && i + d < len && isAsciiWordCode(text.charCodeAt(i + d)))
+    const beforeWs = from === 0 || isWsCode(text.charCodeAt(from - 1))
+    const afterWs = i >= n || isWsCode(text.charCodeAt(i))
+    const wordGuard = ch === '_'
+    const openOk = !afterWs && !(wordGuard && from > 0 && isAsciiWordCode(text.charCodeAt(from - 1)))
+    const closeOk = !beforeWs && !(wordGuard && i < n && isAsciiWordCode(text.charCodeAt(i)))
+    const script = ch === '^' || (ch === '~' && len === 1)
+    const delim: DelimRun = {
+      char: ch,
+      from,
+      len,
+      regionKey: regionKeyAt(runDocFrom),
+      openOk,
+      closeOk,
+      usedClose: 0,
+      usedOpen: 0,
+    }
 
-      if (closeOk && openStack.length > 0) {
-        let matchedAt = -1
-        for (let k = openStack.length - 1; k >= 0; k--) {
-          const openIdx = openStack[k]
-          if (i <= openIdx + d) continue
-          if (spec.content) {
-            if (i - (openIdx + d) > 10) break
-            if (!spec.content.test(text.slice(openIdx + d, i))) continue
-          }
-          matchedAt = k
-          break
+    while (delim.closeOk && delim.len - delim.usedClose - delim.usedOpen > 0) {
+      const delimRem = delim.len - delim.usedClose - delim.usedOpen
+      let at = -1
+      for (let k = stack.length - 1; k >= 0; k--) {
+        const open = stack[k]
+        const openRem = open.len - open.usedOpen - open.usedClose
+        if (open.char !== ch || open.regionKey !== delim.regionKey || openRem <= 0) continue
+        if (ch === '~' && open.len !== delim.len) continue
+        if (delim.from <= open.from + open.len) continue
+        if (script) {
+          if (delim.from - (open.from + open.len) > 10) break
+          if (!SCRIPT_CONTENT.test(text.slice(open.from + open.len, delim.from))) continue
         }
-        if (matchedAt >= 0) {
-          const openIdx = openStack[matchedAt]
-          openStack.length = matchedAt
-          const openFrom = map ? map[openIdx] : baseOffset + openIdx
-          const closeFrom = docFrom
-          const openClaim = claimAt(openFrom, d)
-          const closeClaim = claimAt(closeFrom, d)
-          const sameNode = openClaim >= 0 && openClaim === closeClaim
-          onPair({
-            from: openFrom,
-            to: closeFrom + d,
-            openFrom,
-            closeFrom,
-            delim: spec.delim,
-            d,
-            cls: spec.cls,
-            openClaim,
-            closeClaim,
-            sameNode,
-            repair: !sameNode && (openClaim >= 0 || closeClaim >= 0),
-          })
-          i += d
+        // CommonMark 3 倍数词内护栏：避免 `*` 截断外层 `**` 或 `**` 截断外层 `*`（保留 `**a****b**`）
+        if (
+          (ch === '*' || ch === '_')
+          && ((open.openOk && open.closeOk) || (delim.openOk && delim.closeOk))
+          && (open.len + delim.len) % 3 === 0
+          && (open.len % 3 !== 0 || delim.len % 3 !== 0)
+          && (openRem === 1 || delimRem === 1)
+        ) {
           continue
         }
+        at = k
+        break
       }
+      if (at < 0) break
+      const open = stack[at]
+      const openRem = open.len - open.usedOpen - open.usedClose
+      const take = !script && openRem >= 2 && delimRem >= 2 ? 2 : 1
+      open.usedOpen += take
+      delim.usedClose += take
+      const openIdx = open.from + open.len - open.usedOpen
+      const closeIdx = delim.from + delim.usedClose - take
+      const openFrom = docPos(openIdx)
+      const closeFrom = docPos(closeIdx)
+      pairs.push({
+        from: openFrom,
+        to: closeFrom + take,
+        openFrom,
+        closeFrom,
+        d: take,
+        deco: pairDecoFor(ch, take),
+      })
+      stack.length = open.len - open.usedOpen - open.usedClose > 0 ? at + 1 : at
+    }
 
-      if (openOk) {
-        openStack.push(i)
-        i += d
-        continue
-      }
-      i += d
+    if (delim.len - delim.usedClose - delim.usedOpen > 0 && delim.openOk) {
+      stack.push(delim)
     }
   }
+  return pairs
 }
 
-function analyzeEmphasisRepair(
-  logicalParas: readonly LogicalPara[],
-  emphasis: EmphasisNode[],
-  isOpaque: (from: number, to: number) => boolean,
-): { suppress: Set<string>; repairs: LoosePair[] } {
-  if (emphasis.length === 0 || logicalParas.length === 0) {
-    return { suppress: new Set<string>(), repairs: [] }
-  }
-  const claims = markClaimIndex(emphasis)
-  const candidates: LoosePair[] = []
-  for (const lp of logicalParas) {
-    if (lp.text.length === 0) continue
-    enumerateLoosePairs(lp, claims, isOpaque, (pair) => {
-      if (pair.repair) candidates.push(pair)
-      return true
-    })
-  }
-  if (candidates.length === 0) {
-    return { suppress: new Set<string>(), repairs: [] }
-  }
-  const consumed = new Map<number, number>()
-  for (const pair of candidates) {
-    if (pair.openClaim >= 0) consumed.set(pair.openClaim, (consumed.get(pair.openClaim) ?? 0) + 1)
-    if (pair.closeClaim >= 0) consumed.set(pair.closeClaim, (consumed.get(pair.closeClaim) ?? 0) + 1)
-  }
-  const swallowed = (node: number): boolean => {
-    const claim = emphasis[node]
-    return !!claim.openMark && !!claim.closeMark && (consumed.get(node) ?? 0) >= 2
-  }
-  const suppress = new Set<string>()
-  const repairs: LoosePair[] = []
-  for (const pair of candidates) {
-    const openSwallowed = pair.openClaim >= 0 && swallowed(pair.openClaim)
-    const closeSwallowed = pair.closeClaim >= 0 && swallowed(pair.closeClaim)
-    if (!openSwallowed && !closeSwallowed) continue
-    // 绝不半截抢占未被抑制的正常语法树节点
-    if (pair.openClaim >= 0 && !openSwallowed) continue
-    if (pair.closeClaim >= 0 && !closeSwallowed) continue
-    repairs.push(pair)
-    if (openSwallowed) suppress.add(emphasisNodeKey(emphasis[pair.openClaim]))
-    if (closeSwallowed) suppress.add(emphasisNodeKey(emphasis[pair.closeClaim]))
-  }
-  return { suppress, repairs }
-}
-
-function collectLooseEmphasis(
+function collectUnifiedLooseEmphasis(
   state: EditorState,
   logicalParas: readonly LogicalPara[],
-  occupy: { from: number; to: number }[],
   isOpaque: (from: number, to: number) => boolean,
+  regionSpans: readonly Range[],
   ranges: DecorationRange[],
   extras: CmRange<MarkerValue>[],
-  emphasis: EmphasisNode[],
-  suppress: ReadonlySet<string>,
-  repairs: readonly LoosePair[],
   activeRegions: Range[],
 ): void {
   if (logicalParas.length === 0) return
-  const overlaps = buildOverlapChecker(occupy)
-  const claims = markClaimIndex(emphasis)
-  // 只有未被抑制的正常强调节点才由语法树层负责发定界符；被抑制节点的定界符统一交给修复后的 pair 负责
-  const activeClaims = markClaimIndex(emphasis.filter((node) => !suppress.has(emphasisNodeKey(node))))
-  const repairKeys = new Set(repairs.map((pair) => `${pair.openFrom}:${pair.closeFrom}`))
-
   for (const lp of logicalParas) {
     if (lp.text.length === 0) continue
-    const painted: { from: number; to: number }[] = []
-
-    enumerateLoosePairs(lp, claims, isOpaque, (pair) => {
-      if (pair.sameNode) return false
-      const isRepair = repairKeys.has(`${pair.openFrom}:${pair.closeFrom}`)
-      if (!isRepair && (overlaps(pair.openFrom, pair.openFrom + pair.d) || overlaps(pair.closeFrom, pair.closeFrom + pair.d))) {
-        return false
-      }
-      const nested = (span: { from: number; to: number }): boolean =>
-        (pair.from >= span.from && pair.to <= span.to) || (span.from >= pair.from && span.to <= pair.to)
-      if (!isRepair && painted.some((span) => pair.from < span.to && pair.to > span.from && !nested(span))) {
-        return false
-      }
+    for (const pair of pairParagraphDelimiters(lp, isOpaque, regionSpans)) {
       const shown = within(state, pair.from, pair.to)
       const delim = shown ? MARKER_DECO : HIDE_DECO
       if (shown) activeRegions.push({ from: pair.from, to: pair.to })
       extras.push(EXTRA_VAL.range(pair.from, pair.to))
-      const claimLen = (pos: number): number | undefined => {
-        const hit = activeClaims.get(pos)
-        return hit && hit.len === pair.d ? hit.len : undefined
+      ranges.push({ from: pair.openFrom, to: pair.openFrom + pair.d, deco: delim })
+      ranges.push({ from: pair.closeFrom, to: pair.closeFrom + pair.d, deco: delim })
+      if (pair.closeFrom > pair.openFrom + pair.d) {
+        ranges.push({ from: pair.openFrom + pair.d, to: pair.closeFrom, deco: pair.deco })
       }
-      if (claimLen(pair.openFrom) === undefined) {
-        ranges.push({ from: pair.openFrom, to: pair.openFrom + pair.d, deco: delim })
-      }
-      if (claimLen(pair.closeFrom) === undefined) {
-        ranges.push({ from: pair.closeFrom, to: pair.closeFrom + pair.d, deco: delim })
-      }
-      ranges.push({ from: pair.openFrom + pair.d, to: pair.closeFrom, deco: MARK({ class: pair.cls }) })
-      painted.push({ from: pair.from, to: pair.to })
-      return true
-    })
+    }
   }
 }
 
@@ -1424,19 +1362,6 @@ interface CollectOutput {
 
 const CODE_NODE_NAMES = new Set(['FencedCode', 'CodeBlock', 'IndentedCode', 'InlineCode'])
 
-function hasOverlapSorted(sorted: readonly { from: number; to: number }[], from: number, to: number): boolean {
-  let lo = 0
-  let hi = sorted.length - 1
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    const s = sorted[mid]
-    if (s.to <= from) lo = mid + 1
-    else if (s.from >= to) hi = mid - 1
-    else return true
-  }
-  return false
-}
-
 /**
  * 单遍融合收集 `[rangeFrom, rangeTo]` 范围内的全部装饰与索引。
  * rangeFrom..rangeTo 必须覆盖完整的顶层块（由 expandToTopLevelBlocks 保证），
@@ -1456,10 +1381,9 @@ function collectRange(
   if (front && front.to > rangeFrom && front.from < rangeTo) {
     excluded.push({ from: Math.max(rangeFrom, front.from), to: Math.min(rangeTo, front.to) })
   }
-  const occupy: { from: number; to: number }[] = []
   const opaque: { from: number; to: number }[] = []
+  const regionSpans: Range[] = []
   const paragraphs: { from: number; to: number }[] = []
-  const emphasisNodes: EmphasisNode[] = []
   const inlineDeferred: InlineDeferred[] = []
   const pairedHtml = new Set<number>()
   const tree = syntaxTree(state)
@@ -1478,7 +1402,6 @@ function collectRange(
       html: boolean
     },
   ): void => {
-    occupy.push({ from, to })
     opaque.push({ from, to })
     searchTargets.push(SEARCH_TARGET_VAL.range(from, to))
     if (within(state, from, to - 1) || searchCurrentIn(state, from, to)) {
@@ -1799,7 +1722,6 @@ function collectRange(
           }
           excluded.push({ from: node.from, to: node.to })
           opaque.push({ from: node.from, to: node.to })
-          occupy.push({ from: node.from, to: node.to })
           ranges.push({
             from: url.from,
             to: url.to,
@@ -1842,12 +1764,12 @@ function collectRange(
               }
             }
           }
-          // 无论链接是否展开源码，地址区间 `(url)` 都属于不透明区，避免网址中的 `_`/`*`/`$`/`==` 被误解析
+          // 无论链接是否展开源码，地址区间 `(url)` 都属于不透明区，避免网址中的 `_`/`*`/`$`/`==` 被误解析；
+          // 链接文字内部作为独立区域围栏，避免强调定界符跨链接边界错配
           if (validLink && textTo > node.from) {
             excluded.push({ from: textTo, to: node.to })
             opaque.push({ from: textTo, to: node.to })
-            occupy.push({ from: node.from, to: node.from + 1 })
-            occupy.push({ from: textTo, to: node.to })
+            if (textTo > node.from + 1) regionSpans.push({ from: node.from + 1, to: textTo })
           }
           if (constructRevealed(state, node.node)) {
             activeRegions.push({ from: node.from, to: node.to })
@@ -1898,7 +1820,6 @@ function collectRange(
             activeRegions.push({ from: node.from, to: node.to })
             return false
           }
-          occupy.push({ from: node.from, to: node.to })
           opaque.push({ from: node.from, to: node.to })
           ranges.push({
             from: node.from,
@@ -1926,7 +1847,6 @@ function collectRange(
             extras.push(EXTRA_VAL.range(node.from, close.to))
             const tagDeco = shown ? MARKER_DECO : null
             if (!semantic && (otherAttrs || HTML_WIDGET_TAGS.has(tag.name))) {
-              occupy.push({ from: node.from, to: close.to })
               opaque.push({ from: node.from, to: close.to })
               if (tagDeco) {
                 ranges.push({ from: node.from, to: node.to, deco: tagDeco })
@@ -1940,24 +1860,24 @@ function collectRange(
               }
               return false
             }
-            occupy.push({ from: node.from, to: node.to })
-            occupy.push({ from: close.from, to: close.to })
             opaque.push({ from: node.from, to: node.to })
             opaque.push({ from: close.from, to: close.to })
             ranges.push({ from: node.from, to: node.to, deco: tagDeco ?? HIDE_DECO })
             ranges.push({ from: close.from, to: close.to, deco: tagDeco ?? HIDE_DECO })
-            if (close.from > node.to && (semantic || style)) {
-              ranges.push({
-                from: node.to,
-                to: close.from,
-                deco: MARK(semantic
-                  ? { class: `cm-md-html-${semantic}`, ...(style ? { attributes: { style } } : {}) }
-                  : { attributes: { style } }),
-              })
+            if (close.from > node.to) {
+              regionSpans.push({ from: node.to, to: close.from })
+              if (semantic || style) {
+                ranges.push({
+                  from: node.to,
+                  to: close.from,
+                  deco: MARK(semantic
+                    ? { class: `cm-md-html-${semantic}`, ...(style ? { attributes: { style } } : {}) }
+                    : { attributes: { style } }),
+                })
+              }
             }
             return false
           }
-          occupy.push({ from: node.from, to: node.to })
           opaque.push({ from: node.from, to: node.to })
           ranges.push({
             from: node.from,
@@ -1967,7 +1887,6 @@ function collectRange(
           return false
         }
         case 'Escape': {
-          occupy.push({ from: node.from, to: node.from + 1 })
           opaque.push({ from: node.from, to: node.to })
           const shown = constructRevealed(state, node.node)
           if (shown) activeRegions.push({ from: node.from, to: node.to })
@@ -1983,20 +1902,17 @@ function collectRange(
         case 'Entity': {
           const decoded = decodeEntity(state.doc.sliceString(node.from, node.to))
           if (decoded !== null) {
-            occupy.push({ from: node.from, to: node.to })
             opaque.push({ from: node.from, to: node.to })
             ranges.push({ from: node.from, to: node.to, deco: Decoration.replace({ widget: new TextWidget(decoded) }) })
           }
           break
         }
         case 'Comment': {
-          occupy.push({ from: node.from, to: node.to })
           opaque.push({ from: node.from, to: node.to })
           ranges.push({ from: node.from, to: node.to, deco: HIDE_DECO })
           break
         }
         case 'InlineCode': {
-          occupy.push({ from: node.from, to: node.to })
           opaque.push({ from: node.from, to: node.to })
           const shown = constructRevealed(state, node.node)
           if (shown) activeRegions.push({ from: node.from, to: node.to })
@@ -2030,7 +1946,6 @@ function collectRange(
         case 'EmphasisMark':
         case 'StrikethroughMark':
         case 'CodeMark': {
-          occupy.push({ from: node.from, to: node.to })
           const parent = node.node.parent!
           if (name === 'CodeMark' && parent.name === 'FencedCode' &&
               !mermaidSourceShown(state, parent.from, parent.to) &&
@@ -2049,17 +1964,8 @@ function collectRange(
         case 'StrongEmphasis':
         case 'Emphasis':
         case 'Strikethrough': {
-          occupy.push({ from: node.from, to: node.to })
           const shown = constructRevealed(state, node.node)
           if (dialect.looseEmphasis) {
-            const markEdge = (edge: SyntaxNode | null): { from: number; to: number } | null =>
-              edge && edge.name.endsWith('Mark') && edge.from < edge.to ? { from: edge.from, to: edge.to } : null
-            emphasisNodes.push({
-              from: node.from,
-              to: node.to,
-              openMark: markEdge(node.node.firstChild),
-              closeMark: markEdge(node.node.lastChild),
-            })
             inlineDeferred.push({ kind: name, from: node.from, to: node.to, node: node.node, parentShown: shown })
           } else {
             if (shown) activeRegions.push({ from: node.from, to: node.to })
@@ -2084,7 +1990,6 @@ function collectRange(
       if (!mr.block && !dialect.inlineMath) continue
       const from = rangeFrom + mr.from
       const to = rangeFrom + mr.to
-      occupy.push({ from, to })
       opaque.push({ from, to })
       zones.push(BLOCK_ZONE.range(from, to))
       searchTargets.push(SEARCH_TARGET_VAL.range(from, to))
@@ -2126,8 +2031,7 @@ function collectRange(
       const active = within(state, start, end)
       if (active) activeRegions.push({ from: start, to: end })
       const delimDeco = active ? MARKER_DECO : HIDE_DECO
-      occupy.push({ from: start, to: start + 2 })
-      occupy.push({ from: end - 2, to: end })
+      if (end - 2 > start + 2) regionSpans.push({ from: start + 2, to: end - 2 })
       extras.push(EXTRA_VAL.range(start, end))
       ranges.push({ from: start, to: start + 2, deco: delimDeco })
       ranges.push({ from: end - 2, to: end, deco: delimDeco })
@@ -2148,6 +2052,7 @@ function collectRange(
       const line = state.doc.lineAt(from)
       const afterChar = slice[match.index + match[0].length]
       if (afterChar === ':' && from - line.from <= 3 && /^\s*$/.test(line.text.slice(0, from - line.from))) continue
+      opaque.push({ from, to })
       extras.push(EXTRA_VAL.range(from, to))
       searchTargets.push(SEARCH_TARGET_VAL.range(from, to))
       if (within(state, from, to) || searchCurrentIn(state, from, to)) {
@@ -2171,36 +2076,36 @@ function collectRange(
     }
   }
 
-  // 3. 宽松强调分析 + 延迟发射强调与定界符装饰
+  // 3. 默认宽松模式：所有已收集段落由统一区域感知栈式匹配器作为唯一强调真相，
+  // 避免 Lezer 严格规则与宽松层双轨冲突导致未加粗句误亮或孤立标记；
+  // 极少数未落入任何已收集段落的语法树强调节点保留回退输出。
   if (dialect.looseEmphasis) {
     const isLooseOpaque = buildOverlapChecker([...excluded, ...opaque])
     const logicalParas = paragraphs.map((p) => logicalParagraph(state, p))
-    const repair = analyzeEmphasisRepair(logicalParas, emphasisNodes, isLooseOpaque)
+    const inAnyPara = (from: number, to: number): boolean =>
+      paragraphs.some((p) => from >= p.from && to <= p.to)
     for (const item of inlineDeferred) {
       if (item.kind === 'EmphasisMark' || item.kind === 'StrikethroughMark' || item.kind === 'CodeMark') {
         const parent = item.node.parent
-        // 被宽松层判为错配并抑制的语法树节点，连同其定界符一并放弃，避免未加粗句误亮 ** 预览
-        if (parent && item.kind !== 'CodeMark' && repair.suppress.has(emphasisNodeKey(parent))) continue
+        if (item.kind !== 'CodeMark' && (!parent || inAnyPara(parent.from, parent.to))) continue
         if (item.parentShown && parent) activeRegions.push({ from: parent.from, to: parent.to })
         ranges.push({ from: item.from, to: item.to, deco: item.parentShown ? MARKER_DECO : HIDE_DECO })
       } else {
-        if (repair.suppress.has(emphasisNodeKey(item.node))) continue
+        if (inAnyPara(item.from, item.to)) continue
+        extras.push(EXTRA_VAL.range(item.from, item.to))
         if (item.parentShown) activeRegions.push({ from: item.from, to: item.to })
         const inner = styledRange(item.node, item.parentShown)
         const deco = item.kind === 'StrongEmphasis' ? STRONG_DECO : item.kind === 'Emphasis' ? EM_DECO : STRIKE_DECO
         ranges.push({ from: inner.from, to: inner.to, deco })
       }
     }
-    collectLooseEmphasis(
+    collectUnifiedLooseEmphasis(
       state,
       logicalParas,
-      occupy,
       isLooseOpaque,
+      regionSpans,
       ranges,
       extras,
-      emphasisNodes,
-      repair.suppress,
-      repair.repairs,
       activeRegions,
     )
   }

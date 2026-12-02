@@ -83,7 +83,7 @@ const VIEW = `(() => {
   return tile && tile.root && tile.root.view
 })()`
 
-const hintOf = (accelerator) => accelerator.replace('CmdOrCtrl', 'Ctrl')
+const hintOf = (accelerator) => accelerator.replace('CmdOrCtrl', process.platform === 'darwin' ? 'Cmd' : 'Ctrl')
 
 // ─── 一、注册表 ───────────────────────────────────────────────────────────────
 console.log('一、命令注册表')
@@ -162,14 +162,15 @@ try {
   }
   const formatItems = await menuLabels('format')
   const insertItems = await menuLabels('insert')
-  for (const [label, accelerator] of [['上标', 'Ctrl+Shift+6'], ['下标', 'Ctrl+Shift+`'], ['行内公式', 'Ctrl+Shift+J']]) {
+  for (const [label, accelerator] of [['上标', hintOf('CmdOrCtrl+Shift+6')], ['下标', hintOf('CmdOrCtrl+Shift+`')], ['行内公式', hintOf('CmdOrCtrl+Shift+J')]]) {
     const hit = formatItems.find((item) => item.label === label)
     check(`「格式」里有「${label}」，提示 ${accelerator}`, !!hit && hit.hint === accelerator, JSON.stringify(hit ?? null))
   }
+  const fnHint = hintOf('CmdOrCtrl+Alt+F')
   const fmtFootnote = formatItems.find((item) => item.label === '脚注')
-  check('「格式」里有「脚注」，提示 Ctrl+Alt+F', !!fmtFootnote && fmtFootnote.hint === 'Ctrl+Alt+F', JSON.stringify(fmtFootnote ?? null))
+  check(`「格式」里有「脚注」，提示 ${fnHint}`, !!fmtFootnote && fmtFootnote.hint === fnHint, JSON.stringify(fmtFootnote ?? null))
   const insFootnote = insertItems.find((item) => item.label === '脚注')
-  check('「插入」里也有「脚注」', !!insFootnote && insFootnote.hint === 'Ctrl+Alt+F', JSON.stringify(insFootnote ?? null))
+  check('「插入」里也有「脚注」', !!insFootnote && insFootnote.hint === fnHint, JSON.stringify(insFootnote ?? null))
 
   console.log('三、键盘：上下标')
   await setDoc('甲乙丙\n\n尾')

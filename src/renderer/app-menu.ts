@@ -1,4 +1,4 @@
-// ColaMD CT：Windows 标题栏的模块菜单。
+// ColaMD CT：跨平台快速设置栏的 6 模块菜单（Windows/Linux 位于标题栏左侧，macOS 位于红绿灯正下方）。
 //
 // 官方版在标题栏只有一个汉堡按钮，点开是整张菜单（原生菜单弹出来）——「格式」埋在
 // 编辑子菜单里，改个加粗要三次点击。这里换成**按功能拆分的模块按钮**：
@@ -121,13 +121,16 @@ function command(id: string, zh: boolean): MenuItem {
   }
 }
 
+const IS_MAC = typeof navigator !== 'undefined' && /^Mac/i.test(navigator.platform)
+const platformHint = (win: string, mac: string): string => (IS_MAC ? mac : win)
+
 function moduleEntries(module: MenuModule, zh: boolean): MenuEntry[] {
   const sep = (section: string): MenuSection => ({ section })
   switch (module) {
     case 'file':
       return [
-        { label: zh ? '新建窗口' : 'New Window', hint: 'Ctrl+N', run: () => void window.electronAPI?.newWindow() },
-        { label: zh ? '打开…' : 'Open…', hint: 'Ctrl+O', channel: 'menu-open' },
+        { label: zh ? '新建窗口' : 'New Window', hint: platformHint('Ctrl+N', 'Cmd+N'), run: () => void window.electronAPI?.newWindow() },
+        { label: zh ? '打开…' : 'Open…', hint: platformHint('Ctrl+O', 'Cmd+O'), channel: 'menu-open' },
         {
           label: zh ? '最近打开' : 'Open Recent',
           items: async () => {
@@ -164,10 +167,10 @@ function moduleEntries(module: MenuModule, zh: boolean): MenuEntry[] {
           })),
         },
         sep(zh ? '文档' : 'Document'),
-        { label: zh ? '保存' : 'Save', hint: 'Ctrl+S', channel: 'menu-save' },
-        { label: zh ? '另存为…' : 'Save As…', hint: 'Ctrl+Shift+S', channel: 'menu-save-as' },
-        { label: zh ? '新建标签页' : 'New Tab', hint: 'Ctrl+T', channel: 'menu-new-tab' },
-        { label: zh ? '关闭标签页' : 'Close Tab', hint: 'Ctrl+W', channel: 'menu-close-tab' },
+        { label: zh ? '保存' : 'Save', hint: platformHint('Ctrl+S', 'Cmd+S'), channel: 'menu-save' },
+        { label: zh ? '另存为…' : 'Save As…', hint: platformHint('Ctrl+Shift+S', 'Cmd+Shift+S'), channel: 'menu-save-as' },
+        { label: zh ? '新建标签页' : 'New Tab', hint: platformHint('Ctrl+T', 'Cmd+T'), channel: 'menu-new-tab' },
+        { label: zh ? '关闭标签页' : 'Close Tab', hint: platformHint('Ctrl+W', 'Cmd+W'), channel: 'menu-close-tab' },
         sep(zh ? '导出' : 'Export'),
         {
           label: zh ? '导出为…' : 'Export As…',
@@ -190,18 +193,18 @@ function moduleEntries(module: MenuModule, zh: boolean): MenuEntry[] {
       // （editor:undo/redo，与键盘同一份历史）；剪切/复制/粘贴/全选由主进程对
       // 聚焦窗口执行浏览器原生编辑命令；查找三件套走既有 editor:search* 通道。
       return [
-        { label: zh ? '撤销' : 'Undo', hint: 'Ctrl+Z', channel: 'editor:undo' },
-        { label: zh ? '重做' : 'Redo', hint: 'Ctrl+Y', channel: 'editor:redo' },
+        { label: zh ? '撤销' : 'Undo', hint: platformHint('Ctrl+Z', 'Cmd+Z'), channel: 'editor:undo' },
+        { label: zh ? '重做' : 'Redo', hint: platformHint('Ctrl+Y', 'Cmd+Shift+Z'), channel: 'editor:redo' },
         sep(zh ? '剪贴板' : 'Clipboard'),
-        { label: zh ? '剪切' : 'Cut', hint: 'Ctrl+X', run: () => void window.electronAPI?.editCommand('cut') },
-        { label: zh ? '复制' : 'Copy', hint: 'Ctrl+C', run: () => void window.electronAPI?.editCommand('copy') },
-        { label: zh ? '粘贴' : 'Paste', hint: 'Ctrl+V', run: () => void window.electronAPI?.editCommand('paste') },
-        { label: zh ? '全选' : 'Select All', hint: 'Ctrl+A', run: () => void window.electronAPI?.editCommand('selectAll') },
+        { label: zh ? '剪切' : 'Cut', hint: platformHint('Ctrl+X', 'Cmd+X'), run: () => void window.electronAPI?.editCommand('cut') },
+        { label: zh ? '复制' : 'Copy', hint: platformHint('Ctrl+C', 'Cmd+C'), run: () => void window.electronAPI?.editCommand('copy') },
+        { label: zh ? '粘贴' : 'Paste', hint: platformHint('Ctrl+V', 'Cmd+V'), run: () => void window.electronAPI?.editCommand('paste') },
+        { label: zh ? '全选' : 'Select All', hint: platformHint('Ctrl+A', 'Cmd+A'), run: () => void window.electronAPI?.editCommand('selectAll') },
         sep(zh ? '查找' : 'Find'),
-        { label: zh ? '查找' : 'Find', hint: 'Ctrl+F', channel: 'editor:search' },
-        { label: zh ? '查找下一个' : 'Find Next', hint: 'F3', channel: 'editor:search-next' },
-        { label: zh ? '查找上一个' : 'Find Previous', hint: 'Shift+F3', channel: 'editor:search-prev' },
-        { label: zh ? '替换' : 'Replace', hint: 'Ctrl+H', channel: 'editor:search-replace' },
+        { label: zh ? '查找' : 'Find', hint: platformHint('Ctrl+F', 'Cmd+F'), channel: 'editor:search' },
+        { label: zh ? '查找下一个' : 'Find Next', hint: platformHint('F3', 'Cmd+G'), channel: 'editor:search-next' },
+        { label: zh ? '查找上一个' : 'Find Previous', hint: platformHint('Shift+F3', 'Cmd+Shift+G'), channel: 'editor:search-prev' },
+        { label: zh ? '替换' : 'Replace', hint: platformHint('Ctrl+H', 'Cmd+Shift+F'), channel: 'editor:search-replace' },
       ]
     case 'format':
       // 快速设置格式：每一条点下去立刻生效，不用层层进子菜单
@@ -234,8 +237,8 @@ function moduleEntries(module: MenuModule, zh: boolean): MenuEntry[] {
       ]
     case 'view':
       return [
-        { label: zh ? 'Markdown 源码' : 'Markdown Source', hint: 'Ctrl+/', channel: 'toggle-source-mode' },
-        { label: zh ? '文件列表' : 'File List', hint: 'Ctrl+\\', channel: 'toggle-file-panel' },
+        { label: zh ? 'Markdown 源码' : 'Markdown Source', hint: platformHint('Ctrl+/', 'Cmd+/'), channel: 'toggle-source-mode' },
+        { label: zh ? '文件列表' : 'File List', hint: platformHint('Ctrl+\\', 'Cmd+\\'), channel: 'toggle-file-panel' },
         {
           // 原生 视图 菜单有这一组（偏好设置里也有），此前只在 macOS 那边可见
           label: zh ? '文件列表位置' : 'File List Position',
@@ -289,17 +292,17 @@ function moduleEntries(module: MenuModule, zh: boolean): MenuEntry[] {
           })),
         },
         sep(zh ? '字号与显示' : 'Size & Display'),
-        { label: zh ? '放大字号' : 'Larger Text', hint: 'Ctrl++', channel: 'step-font', args: [1] },
-        { label: zh ? '缩小字号' : 'Smaller Text', hint: 'Ctrl+-', channel: 'step-font', args: [-1] },
-        { label: zh ? '恢复默认字号' : 'Reset Text Size', hint: 'Ctrl+0', channel: 'step-font', args: [0] },
+        { label: zh ? '放大字号' : 'Larger Text', hint: platformHint('Ctrl++', 'Cmd++'), channel: 'step-font', args: [1] },
+        { label: zh ? '缩小字号' : 'Smaller Text', hint: platformHint('Ctrl+-', 'Cmd+-'), channel: 'step-font', args: [-1] },
+        { label: zh ? '恢复默认字号' : 'Reset Text Size', hint: platformHint('Ctrl+0', 'Cmd+0'), channel: 'step-font', args: [0] },
         { label: zh ? '切换全屏' : 'Toggle Full Screen', run: () => void window.electronAPI?.toggleFullscreen() },
-        { label: zh ? '放映幻灯片' : 'Play Slides', hint: 'Ctrl+Shift+P', channel: 'menu-play-slideshow' },
+        { label: zh ? '放映幻灯片' : 'Play Slides', hint: platformHint('Ctrl+Shift+P', 'Cmd+Shift+P'), channel: 'menu-play-slideshow' },
       ]
     case 'more':
       return [
-        { label: zh ? '偏好设置…' : 'Preferences…', hint: 'Ctrl+,', run: () => hooks.preferences() },
-        { label: zh ? 'Markdown 语法' : 'Markdown Syntax', hint: 'Ctrl+Shift+/', run: () => void window.electronAPI?.openCheatsheet() },
-        { label: zh ? '新功能演示' : "What's New", hint: 'Ctrl+Shift+D', run: () => void window.electronAPI?.openWhatsNew() },
+        { label: zh ? '偏好设置…' : 'Preferences…', hint: platformHint('Ctrl+,', 'Cmd+,'), run: () => hooks.preferences() },
+        { label: zh ? 'Markdown 语法' : 'Markdown Syntax', hint: platformHint('Ctrl+Shift+/', 'Cmd+Shift+/'), run: () => void window.electronAPI?.openCheatsheet() },
+        { label: zh ? '新功能演示' : "What's New", hint: platformHint('Ctrl+Shift+D', 'Cmd+Shift+D'), run: () => void window.electronAPI?.openWhatsNew() },
         // v2.7.25：与原生 帮助→检查更新… 同一条路（手动检查立即出结果）
         { label: zh ? '检查更新…' : 'Check for Updates…', run: () => void window.electronAPI?.checkForUpdates() },
         sep(zh ? '关于' : 'About'),

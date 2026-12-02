@@ -304,10 +304,22 @@ async function main() {
       const panelText = () => evaluate(renderer, `(() => { const p = document.querySelector('.colamd-menu-panel'); return p ? p.textContent : '' })()`)
       const panelOpen = () => evaluate(renderer, `!!document.querySelector('.colamd-menu-panel')`)
 
-      const visible = await evaluate(renderer, `document.querySelectorAll('#titlebar .app-menu-btn:not([hidden])').length`)
-      check('标题栏有六个模块按钮（Windows，v2.7.24 增加编辑）', visible === 6, `count=${visible}`)
-      const names = await evaluate(renderer, `[...document.querySelectorAll('#titlebar .app-menu-btn:not([hidden])')].map(b => b.id.replace('app-menu-btn-', '')).join(',')`)
+      const visible = await evaluate(renderer, `document.querySelectorAll('.app-menu-btn:not([hidden])').length`)
+      check('快速设置栏有六个模块按钮（macOS 红绿灯下方 / Windows 标题栏左侧）', visible === 6, `count=${visible}`)
+      const names = await evaluate(renderer, `[...document.querySelectorAll('.app-menu-btn:not([hidden])')].map(b => b.id.replace('app-menu-btn-', '')).join(',')`)
       check('模块为 文件/编辑/格式/插入/视图/更多', names === 'file,edit,format,insert,view,more', names)
+      if (process.platform === 'darwin') {
+        const qb = JSON.parse(await evaluate(renderer, `(() => {
+          const tb = document.getElementById('titlebar')?.getBoundingClientRect()
+          const bar = document.getElementById('quick-bar')
+          const br = bar?.getBoundingClientRect()
+          const inBar = bar ? bar.querySelectorAll('.app-menu-btn:not([hidden])').length : 0
+          return JSON.stringify({ hasClass: document.body.classList.contains('has-quick-bar'), hidden: bar?.hidden, inBar, tbBottom: tb?.bottom, barTop: br?.top, barHeight: br?.height })
+        })()`))
+        check('macOS 快速设置栏位于红绿灯正下方且包含 6 个可见按钮',
+          qb.hasClass && !qb.hidden && qb.inBar === 6 && Math.abs(qb.barTop - qb.tbBottom) <= 1 && qb.barHeight >= 28,
+          JSON.stringify(qb))
+      }
 
       // 格式：选中「文字」→ 格式面板 → 点「加粗」→ 文档变成 **文字**
       await setDoc('文字')

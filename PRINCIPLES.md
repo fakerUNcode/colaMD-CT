@@ -8,12 +8,13 @@
 
 与这些原则冲突的方案会被拒绝或要求先改规范，理由会写进 [docs/feature-requests.md](docs/feature-requests.md)。其中「如非必要，勿增实体」是默认立场：新增任何 UI 元素、依赖或子系统，都需要先证明必要性。
 
-相关文档：[AGENT.md](AGENT.md)（产品定位与分工）· [design.md](design.md)（界面规范）· [docs/feature-requests.md](docs/feature-requests.md)（需求裁决记录）
+相关文档：[CODING_RULES.md](CODING_RULES.md)（全局零回归编程准则）· [AGENT.md](AGENT.md)（产品定位与分工）· [design.md](design.md)（界面规范）· [docs/feature-requests.md](docs/feature-requests.md)（需求裁决记录）
 
-## 1. 稳定性优先
+## 1. 稳定性与零回归优先
 
-用户最不能接受的是一次数据丢失或一次卡死。所以：
+用户最不能接受的是一次数据丢失、一次卡死，或者修好一个问题后旧功能失效、旧 Bug 复发。所以：
 
+- **零回归铁律**：任何修复与改动必须保证所有基础功能可用、历史已修复 Bug 不复发，具体门禁见 [CODING_RULES.md](CODING_RULES.md)
 - **修复优先于新功能**：队列里有 bug 时先修，再谈新功能
 - **数据丢失类问题优先级最高**：撤销把上一篇文章的内容带回当前文档、自动保存覆盖外部改动，这类问题排在最前面
 - 修复版不必等周节奏，可以尽快发；功能仍按周批次集中发
