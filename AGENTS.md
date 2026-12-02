@@ -2,7 +2,15 @@
 
 在这个仓库里干活的 Agent 先读这份。
 
-动手之前必须读：[AGENT.md](AGENT.md)（产品定位与分工）、[PRINCIPLES.md](PRINCIPLES.md)（判断标准）、[design.md](design.md)（界面规范）。以原则为判断标准。
+动手之前必须读：[CODING_RULES.md](CODING_RULES.md)（全局零回归编程准则）、[AGENT.md](AGENT.md)（产品定位与分工）、[PRINCIPLES.md](PRINCIPLES.md)（判断标准）、[design.md](design.md)（界面规范）。以原则为判断标准。
+
+## 零回归铁律（最高优先级）
+
+**任何 Bug 修复与功能改动，必须保证所有基础功能正常，且历史上已修复的 Bug 不会复发。**
+
+- 禁止局部打补丁掩盖根因，禁止通过删减或放宽已有有效验收断言来绕过失败。
+- 每个修复必须把复现用例追加进对应的 `scripts/verify-*.mjs` 回归脚本。
+- 每次提交与发版前必须完成四份 `tsc --noEmit`、`npm run build` 以及串行全套真机验收脚本，详见 [CODING_RULES.md](CODING_RULES.md)。
 
 ## 先说，再做
 

@@ -1124,7 +1124,9 @@ function updateUiLanguage(): void {
   fileTabEl().textContent = zh ? '文件' : 'Files'
   outlineTabEl().textContent = zh ? '大纲' : 'Outline'
   setToolbarTip(fileToggleBtnEl(), zh ? '显示 / 隐藏文件列表 (⌘\\)' : 'Show / Hide File List (⌘\\)')
-  // ColaMD CT：左上角的菜单拆成了五个模块按钮，提示语跟着界面语言走
+  // ColaMD CT：快速设置栏的六个模块按钮，提示语跟着界面语言走
+  const quickBar = document.getElementById('quick-bar')
+  if (quickBar) quickBar.setAttribute('aria-label', zh ? '快速设置栏' : 'Quick Toolbar')
   for (const module of MENU_MODULES) {
     const button = document.getElementById(`app-menu-btn-${module.id}`)
     if (button) setToolbarTip(button, zh ? module.zh : module.en)
@@ -2053,17 +2055,32 @@ async function toggleSlideshow(): Promise<void> {
 
 async function init(): Promise<void> {
   const api = window.electronAPI
+  const isMac = /^Mac/i.test(navigator.platform)
   // macOS keeps its own overlay scrollbars (drawn while you scroll, no layout
   // space, never in the way). The thin custom scrollbar is only for Windows and
   // Linux, where the platform default is a chunky always-on bar.
-  if (!/^Mac/i.test(navigator.platform)) document.body.classList.add('platform-non-mac')
+  if (!isMac) document.body.classList.add('platform-non-mac')
   // Windows has no traffic lights on the left and draws its window controls inside
   // the row on the right (titleBarOverlay), so it needs both ends of the row told
-  // apart from macOS. The menu button shows there too, since the menu bar is
-  // hidden (the Alt key still reveals the system one).
+  // apart from macOS.
   if (/Windows/i.test(navigator.userAgent)) {
     document.body.classList.add('platform-win')
-    // ColaMD CT：菜单拆成了五个模块按钮（文件 / 格式 / 插入 / 视图 / 更多）
+  }
+  const quickBar = document.getElementById('quick-bar')
+  if (isMac && quickBar) {
+    // ColaMD CT：macOS 在红绿灯正下方提供与 Windows 一致的 6 模块快速设置栏
+    // （文件 / 编辑 / 格式 / 插入 / 视图 / 更多），离鼠标更近且多端操作逻辑统一
+    document.body.classList.add('has-quick-bar')
+    quickBar.hidden = false
+    for (const module of MENU_MODULES) {
+      const btn = document.getElementById(`app-menu-btn-${module.id}`)
+      if (btn) {
+        btn.removeAttribute('hidden')
+        quickBar.appendChild(btn)
+      }
+    }
+  } else {
+    // Windows / Linux：6 个模块按钮留在标题栏左侧
     for (const module of MENU_MODULES) document.getElementById(`app-menu-btn-${module.id}`)?.removeAttribute('hidden')
   }
   const savedTheme = loadSavedTheme()

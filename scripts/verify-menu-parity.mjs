@@ -111,14 +111,19 @@ const labelsInclude = (labels, want) => {
     const menuOf = (label) => spec.find((entry) => entry.label === label)
     const edit = menuOf('编辑')
     const itemOf = (menu, label) => menu && menu.items.find((item) => item.label === label)
-    report.check('原生 编辑 菜单有查找三件套（Windows 键位 F3 / Shift+F3 / Ctrl+H）',
-      ['查找下一个', '查找上一个', '替换'].every((label) => itemOf(edit, label)) && itemOf(edit, '查找下一个').accelerator === 'F3' && itemOf(edit, '查找上一个').accelerator === 'Shift+F3' && itemOf(edit, '替换').accelerator === 'Ctrl+H',
+    const isMac = process.platform === 'darwin'
+    const expNext = isMac ? 'Cmd+G' : 'F3'
+    const expPrev = isMac ? 'Cmd+Shift+G' : 'Shift+F3'
+    const expReplace = isMac ? 'Cmd+Shift+F' : 'Ctrl+H'
+    report.check(`原生 编辑 菜单有查找三件套（${expNext} / ${expPrev} / ${expReplace}）`,
+      ['查找下一个', '查找上一个', '替换'].every((label) => itemOf(edit, label)) && itemOf(edit, '查找下一个').accelerator === expNext && itemOf(edit, '查找上一个').accelerator === expPrev && itemOf(edit, '替换').accelerator === expReplace,
       JSON.stringify(edit && edit.items.filter((item) => /查找|替换/.test(item.label))))
     report.check('原生 编辑 菜单查找三件套都有 click（非 role）',
       ['查找下一个', '查找上一个', '替换'].every((label) => { const item = itemOf(edit, label); return item && item.hasClick && item.role === null }))
     const help = menuOf('帮助')
     const about = itemOf(help, '关于 ColaMD CT')
-    report.check('原生 帮助→关于 在非 macOS 是真条目（不再是哑的 role:about）', !!about && about.hasClick, JSON.stringify(about))
+    report.check(isMac ? '原生 帮助→关于 在 macOS 保留标准 role:about' : '原生 帮助→关于 在非 macOS 是真条目（不再是哑的 role:about）',
+      isMac ? (!!about && about.role === 'about') : (!!about && about.hasClick), JSON.stringify(about))
     const file = menuOf('文件')
     // 原生菜单的标签用 ASCII 三个点（'导出 PDF...' 同款），模块菜单才是「…」；
     // v2.7.25 起「启动时打开上次文档」布尔勾选换成了「启动时」三选项子菜单
@@ -173,8 +178,13 @@ const labelsInclude = (labels, want) => {
     await pressKey(app, 'KeyG', 'g', VK.g, CTRL | SHIFT)
     report.check('Ctrl+Shift+G：上一个（1/3）', (await app.ev(`document.querySelector('.search-panel .search-count').textContent`)) === '1/3', '')
     await app.select(0)
-    await pressKey(app, 'KeyH', 'h', VK.h, CTRL)
-    report.check('Ctrl+H：打开替换焦点（Windows 键位）', await app.ev(`(() => document.activeElement === document.querySelector('.search-panel .search-replace-input'))()`), String(await app.ev(`document.activeElement && document.activeElement.className`)))
+    if (isMac) {
+      await pressKey(app, 'KeyF', 'f', VK.f, 4 | SHIFT)
+      report.check('Cmd+Shift+F：打开替换焦点（macOS 键位）', await app.ev(`(() => document.activeElement === document.querySelector('.search-panel .search-replace-input'))()`), String(await app.ev(`document.activeElement && document.activeElement.className`)))
+    } else {
+      await pressKey(app, 'KeyH', 'h', VK.h, CTRL)
+      report.check('Ctrl+H：打开替换焦点（Windows 键位）', await app.ev(`(() => document.activeElement === document.querySelector('.search-panel .search-replace-input'))()`), String(await app.ev(`document.activeElement && document.activeElement.className`)))
+    }
     // 全部替换：Ctrl+Enter（面板内既有行为，别丢）
     await app.ev(`(() => { const input = document.querySelector('.search-panel .search-replace-input'); input.value = '丙'; return true })()`)
     await pressKey(app, 'KeyG', 'g', VK.g, CTRL | SHIFT)

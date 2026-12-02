@@ -20,10 +20,17 @@ html, body {
      the macOS traffic lights are centred against it (trafficLightPosition.y =
      rowHeight / 2 - 8). */
   --chrome-row-height: 36px;
+  /* macOS 红绿灯下方快速设置栏高度：仅在 body.has-quick-bar 时设为 32px，
+     Windows / Linux 保持 0px（模块按钮留在标题栏左侧）。 */
+  --quick-bar-height: 0px;
   /* Zero: the strip lives inside the top row, so the editor starts right below
      it and nothing below needs a second offset. */
   --tab-bar-height: 0px;
   --editor-top-gap: 0px;
+}
+
+body.has-quick-bar {
+  --quick-bar-height: 32px;
 }
 
 /* The room the panel's column takes out of the right-hand end of the row. Zero
@@ -446,10 +453,63 @@ body.platform-win #titlebar {
   display: none;
 }
 
-/* ColaMD CT：菜单拆成了五个模块按钮（.app-menu-btn，间距在 index.html 的预加载
+/* ColaMD CT：菜单拆成了六个模块按钮（.app-menu-btn，间距在 index.html 的预加载
    样式里）。面板开着时对应按钮压一层淡底，表示「这一栏正展开着」。 */
-#titlebar > .app-menu-btn.active {
+#titlebar > .app-menu-btn.active,
+#quick-bar > .app-menu-btn.active {
   background: color-mix(in srgb, var(--row-icon-color) 16%, transparent);
+}
+
+/* macOS 红绿灯下方快速设置栏：承接活动标签页的纸面，底边用同一条 1px --shell-line
+   与正文分隔，六个模块图标与 Windows 标题栏保持完全一致的尺寸、色阶与交互手感。 */
+#quick-bar {
+  height: var(--quick-bar-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 12px;
+  gap: 1px;
+  background: var(--bg-color);
+  border-bottom: 1px solid var(--shell-line);
+  position: relative;
+  z-index: 29;
+  -webkit-app-region: no-drag;
+}
+
+#quick-bar[hidden] {
+  display: none;
+}
+
+body.fullscreen #quick-bar {
+  padding-left: 6px;
+}
+
+#quick-bar > .app-menu-btn {
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--row-icon-color);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+#quick-bar > .app-menu-btn[hidden] {
+  display: none;
+}
+
+#quick-bar > .app-menu-btn:hover {
+  background: color-mix(in srgb, var(--row-icon-color) 10%, transparent);
+}
+
+#quick-bar > .app-menu-btn .toolbar-tip {
+  left: 0;
+  right: auto;
 }
 
 /* One focus ring for the whole shell, drawn in the theme's own ink. The platform
@@ -494,7 +554,8 @@ body.platform-win #titlebar {
   transition: transform 0.15s;
 }
 
-#titlebar > button:hover .toolbar-tip {
+#titlebar > button:hover .toolbar-tip,
+#quick-bar > .app-menu-btn:hover .toolbar-tip {
   opacity: 1;
   transform: translateY(0);
 }
@@ -505,7 +566,7 @@ body.platform-win #titlebar {
 
 #editor-region {
   width: var(--editor-region-width, 100%);
-  height: calc(100vh - var(--chrome-row-height) - var(--tab-bar-height, 0px));
+  height: calc(100vh - var(--chrome-row-height) - var(--quick-bar-height, 0px) - var(--tab-bar-height, 0px));
   margin-left: var(--editor-region-offset, 0px);
 }
 
@@ -566,7 +627,7 @@ body.panel-motion-ready #editor-region {
 /* Same-directory file panel */
 #file-panel {
   position: fixed;
-  top: calc(var(--chrome-row-height) + var(--tab-bar-height, 0px));
+  top: calc(var(--chrome-row-height) + var(--quick-bar-height, 0px) + var(--tab-bar-height, 0px));
   right: 0;
   bottom: 0;
   width: var(--file-panel-width, 220px);
@@ -611,7 +672,7 @@ body.show-file-panel #file-panel {
    this is shell furniture. */
 #panel-resizer {
   position: fixed;
-  top: calc(var(--chrome-row-height) + var(--tab-bar-height, 0px));
+  top: calc(var(--chrome-row-height) + var(--quick-bar-height, 0px) + var(--tab-bar-height, 0px));
   bottom: 0;
   right: calc(var(--file-panel-width, 220px) - 4px);
   width: 7px;
@@ -1062,7 +1123,7 @@ body.web-playground *::-webkit-scrollbar-corner {
      window controls live (our own three buttons on macOS, the system's on
      Windows), and a panel placed inside it ends up with its buttons sitting on
      top of the find field (issue #112). */
-  top: calc(var(--chrome-row-height) + var(--tab-bar-height, 0px) + 8px);
+  top: calc(var(--chrome-row-height) + var(--quick-bar-height, 0px) + var(--tab-bar-height, 0px) + 8px);
   right: 12px;
   z-index: 1000;
   display: grid;
@@ -1821,6 +1882,7 @@ body.presenting {
 }
 
 body.presenting #titlebar,
+body.presenting #quick-bar,
 body.presenting #file-panel,
 body.presenting #panel-resizer,
 body.presenting #source-editor,

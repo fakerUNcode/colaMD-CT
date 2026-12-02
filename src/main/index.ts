@@ -1752,8 +1752,13 @@ ipcMain.handle('popup-app-menu', (event) => {
 // 转发到既有 channel（menu-save / toggle-source-mode / set-theme / open-font-settings …），
 // 渲染端已有的 onMenuX 监听器原样复用，一套行为两条入口。open- 前缀是 v2.7.24 加的
 // （编辑器字体 / 偏好设置两条 channel 原本只能从原生菜单触达）。
-ipcMain.handle('app-menu-action', (_event, channel: unknown, ...args: unknown[]) => {
+ipcMain.handle('app-menu-action', (event, channel: unknown, ...args: unknown[]) => {
   if (typeof channel !== 'string' || !/^(?:menu-|editor:|open-|toggle-|set-|step-)/.test(channel)) return
+  const win = BrowserWindow.fromWebContents(event.sender)
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(channel, ...args)
+    return
+  }
   sendToFocused(channel, ...args)
 })
 
