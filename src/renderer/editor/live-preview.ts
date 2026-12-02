@@ -427,6 +427,12 @@ function lineMarkEnd(state: EditorState, markTo: number): number {
   return next === ' ' || next === '\t' ? markTo + 1 : markTo
 }
 
+function quotePrefixEnd(state: EditorState, pos: number): number {
+  const line = state.doc.lineAt(pos)
+  const len = QUOTE_PREFIX_RE.exec(line.text)?.[0].length ?? 0
+  return line.from + len
+}
+
 function constructRevealed(state: EditorState, node: SyntaxNode): boolean {
   if (!REVEAL_NODES.has(node.name)) return false
   switch (node.name) {
@@ -435,10 +441,14 @@ function constructRevealed(state: EditorState, node: SyntaxNode): boolean {
     case 'Image':
       return within(state, node.from, node.to - 1)
     case 'HeaderMark':
-    case 'ListMark':
-    case 'QuoteMark': {
+    case 'ListMark': {
       const lineFrom = state.doc.lineAt(node.from).from
       return within(state, lineFrom, lineMarkEnd(state, node.to))
+    }
+    case 'QuoteMark': {
+      // 多级引用（`> > `、`> > > `）整段引用前缀同步显形/收起，避免光标停在正文首字前只露出最后一层 `>`
+      const lineFrom = state.doc.lineAt(node.from).from
+      return within(state, lineFrom, Math.max(lineMarkEnd(state, node.to), quotePrefixEnd(state, node.from)))
     }
     default:
       return within(state, node.from, node.to)
@@ -593,7 +603,8 @@ function listDepth(node: SyntaxNode): number {
   return depth
 }
 
-const HIGHLIGHT_RE = /(?<![=])==(?!=)((?:(?!\n\s*\n)[^=])+?)==(?!=)/g
+// 高亮定界符不跨空行，也不跨空引用行（`>` 或 `> >`）以免前后两段未闭合 `==` 误配
+const HIGHLIGHT_RE = /(?<![=])==(?!=)((?:(?!\n(?:[ \t]*> ?)*[ \t]*(?:\n|$))[^=])+?)==(?!=)/g
 
 class TaskCheckboxWidget extends WidgetType {
   constructor(readonly checked: boolean) {
@@ -790,10 +801,15 @@ function parseTableCells(source: string): TableCell[][] {
   for (const line of source.split('\n')) {
     const lineOffset = lineStart
     lineStart += line.length + 1
-    if (line.trim() === '') continue
-    const trimmedLine = line.trim()
+    // 兼容引用块（`> | ... |`、`> > | ... |`）与列表缩进（`>   | ... |`、`  | ... |`）内的表格续行，
+    // 剥除行首容器前缀但保持每个字符在 source 中的精确偏移，确保搜索高亮与图片定位不偏移
+    const quoteLen = QUOTE_PREFIX_RE.exec(line)?.[0].length ?? 0
+    const body = line.slice(quoteLen)
+    if (body.trim() === '') continue
+    const trimmedLine = body.trim()
+    const leadSpaces = body.length - body.trimStart().length
     const trimmed = trimmedLine.replace(/^\|/, '').replace(/\|$/, '')
-    const offset = lineOffset + (line.length - trimmedLine.length) + (trimmedLine.startsWith('|') ? 1 : 0)
+    const offset = lineOffset + quoteLen + leadSpaces + (trimmedLine.startsWith('|') ? 1 : 0)
     const cells: TableCell[] = []
     let current = ''
     let map: number[] = []
@@ -962,11 +978,16 @@ class CodeCopyWidget extends WidgetType {
 }
 
 function codeInsideFence(state: EditorState, node: SyntaxNodeRef): string {
-  const startLine = state.doc.lineAt(node.from).number
+  const firstLine = state.doc.lineAt(node.from)
+  const startLine = firstLine.number
   const endLine = state.doc.lineAt(Math.max(node.from, node.to - 1)).number
   if (endLine - startLine < 2) return ''
+  const hasQuote = QUOTE_PREFIX_RE.test(firstLine.text.slice(0, node.from - firstLine.from))
   const lines: string[] = []
-  for (let n = startLine + 1; n < endLine; n++) lines.push(state.doc.line(n).text)
+  for (let n = startLine + 1; n < endLine; n++) {
+    const raw = state.doc.line(n).text
+    lines.push(hasQuote ? raw.replace(QUOTE_PREFIX_RE, '') : raw)
+  }
   return lines.join('\n')
 }
 
@@ -985,8 +1006,9 @@ function styledRange(node: SyntaxNode, revealed: boolean): { from: number; to: n
 
 function rowCellRanges(line: string): { from: number; to: number }[] {
   const cells: { from: number; to: number }[] = []
+  const quoteLen = QUOTE_PREFIX_RE.exec(line)?.[0].length ?? 0
   let start = -1
-  for (let i = 0; i <= line.length; i++) {
+  for (let i = quoteLen; i <= line.length; i++) {
     const char = line[i]
     if (char === '\\' && line[i + 1] === '|') {
       i++
@@ -1014,6 +1036,9 @@ const SCRIPT_CONTENT = /^[A-Za-z0-9+-]{1,10}$/
 interface UnifiedPair {
   from: number
   to: number
+  /** 共享同一连续开/闭定界符串（如 `***粗斜***`、`**粗*斜***`）时的联动披露区间。 */
+  revealFrom: number
+  revealTo: number
   openFrom: number
   closeFrom: number
   d: number
@@ -1143,7 +1168,7 @@ function pairParagraphDelimiters(
     return key
   }
 
-  const pairs: UnifiedPair[] = []
+  const matched: { pair: UnifiedPair; open: DelimRun; close: DelimRun }[] = []
   const stack: DelimRun[] = []
   let i = 0
   while (i < n) {
@@ -1216,13 +1241,19 @@ function pairParagraphDelimiters(
       const closeIdx = delim.from + delim.usedClose - take
       const openFrom = docPos(openIdx)
       const closeFrom = docPos(closeIdx)
-      pairs.push({
-        from: openFrom,
-        to: closeFrom + take,
-        openFrom,
-        closeFrom,
-        d: take,
-        deco: pairDecoFor(ch, take),
+      matched.push({
+        open,
+        close: delim,
+        pair: {
+          from: openFrom,
+          to: closeFrom + take,
+          revealFrom: openFrom,
+          revealTo: closeFrom + take,
+          openFrom,
+          closeFrom,
+          d: take,
+          deco: pairDecoFor(ch, take),
+        },
       })
       stack.length = open.len - open.usedOpen - open.usedClose > 0 ? at + 1 : at
     }
@@ -1230,6 +1261,19 @@ function pairParagraphDelimiters(
     if (delim.len - delim.usedClose - delim.usedOpen > 0 && delim.openOk) {
       stack.push(delim)
     }
+  }
+
+  // 所有定界符配对结束后计算共享连续开/闭串的联动披露边界：
+  // 例如 `***粗斜***`、`**粗*斜***`、`***斜*粗**` 在共享端点处全部层同步显形，
+  // 同时精确区分 `**“粗”***“斜”*` 中间拆作“前闭 2 + 后开 1”的相邻串，绝不串扰。
+  const pairs: UnifiedPair[] = new Array(matched.length)
+  for (let idx = 0; idx < matched.length; idx++) {
+    const { pair, open, close } = matched[idx]
+    const openGroupFrom = docPos(open.from + open.len - open.usedOpen)
+    const closeGroupTo = docPos(close.from + close.usedClose - 1) + 1
+    pair.revealFrom = Math.min(pair.from, openGroupFrom)
+    pair.revealTo = Math.max(pair.to, closeGroupTo)
+    pairs[idx] = pair
   }
   return pairs
 }
@@ -1247,10 +1291,10 @@ function collectUnifiedLooseEmphasis(
   for (const lp of logicalParas) {
     if (lp.text.length === 0) continue
     for (const pair of pairParagraphDelimiters(lp, isOpaque, regionSpans)) {
-      const shown = within(state, pair.from, pair.to)
+      const shown = within(state, pair.revealFrom, pair.revealTo)
       const delim = shown ? MARKER_DECO : HIDE_DECO
-      if (shown) activeRegions.push({ from: pair.from, to: pair.to })
-      extras.push(EXTRA_VAL.range(pair.from, pair.to))
+      if (shown) activeRegions.push({ from: pair.revealFrom, to: pair.revealTo })
+      extras.push(EXTRA_VAL.range(pair.revealFrom, pair.revealTo))
       ranges.push({ from: pair.openFrom, to: pair.openFrom + pair.d, deco: delim })
       ranges.push({ from: pair.closeFrom, to: pair.closeFrom + pair.d, deco: delim })
       if (pair.closeFrom > pair.openFrom + pair.d) {
@@ -1499,7 +1543,9 @@ function collectRange(
           if (mark) {
             const markLine = state.doc.lineAt(mark.from)
             ranges.push({ from: markLine.from, to: markLine.from, deco: BLOCK('cm-md-collapsed') })
-            ranges.push({ from: markLine.from, to: markLine.to, deco: HIDE_DECO })
+            // 引用内 Setext 下划线行（`> ===`）的 `> ` 交由 QuoteMark 自己隐藏，避免两枚 replace 装饰重叠
+            const hideFrom = mark.from > markLine.from ? mark.from : markLine.from
+            ranges.push({ from: hideFrom, to: markLine.to, deco: HIDE_DECO })
             if (dialect.looseEmphasis) paragraphs.push({ from: node.from, to: mark.from - 1 })
           }
           break
@@ -1521,9 +1567,11 @@ function collectRange(
           break
         }
         case 'QuoteMark': {
-          const rest = state.doc.sliceString(node.to, state.doc.lineAt(node.to).to)
+          const line = state.doc.lineAt(node.from)
+          const prefixEnd = Math.max(lineMarkEnd(state, node.to), quotePrefixEnd(state, node.from))
+          const rest = line.text.slice(prefixEnd - line.from)
           const shown = constructRevealed(state, node.node)
-          if (shown) activeRegions.push({ from: state.doc.lineAt(node.from).from, to: lineMarkEnd(state, node.to) })
+          if (shown) activeRegions.push({ from: line.from, to: prefixEnd })
           if (rest.trim() === '' || shown) {
             ranges.push({ from: node.from, to: node.to, deco: QUOTEMARK_DECO })
           } else {
@@ -1573,6 +1621,21 @@ function collectRange(
           break
         }
         case 'FencedCode': {
+          const mermaidCode = extractMermaidFence(state, node)
+          if (mermaidCode) {
+            zones.push(BLOCK_ZONE.range(node.from, node.to))
+            searchTargets.push(SEARCH_TARGET_VAL.range(node.from, node.to))
+            if (!mermaidSourceShown(state, node.from, node.to)) {
+              // 渲染成 MermaidWidget 时跳过内部 QuoteMark / CodeMark / 复制按钮，杜绝替换装饰重叠
+              ranges.push({
+                from: node.from,
+                to: node.to,
+                deco: Decoration.replace({ widget: new MermaidWidget(mermaidCode, node.from, node.to) }),
+              })
+              return false
+            }
+            activeRegions.push({ from: node.from, to: node.to })
+          }
           const code = exporting ? '' : codeInsideFence(state, node)
           if (code !== '') {
             const firstLineTo = state.doc.lineAt(node.from).to
@@ -1596,20 +1659,6 @@ function collectRange(
                   ? 'cm-md-codeblock cm-md-codeblock-last'
                   : 'cm-md-codeblock'
             ranges.push({ from: lineFrom, to: lineFrom, deco: BLOCK(cls) })
-          }
-          const mermaidCode = extractMermaidFence(state, node)
-          if (mermaidCode) {
-            zones.push(BLOCK_ZONE.range(node.from, node.to))
-            searchTargets.push(SEARCH_TARGET_VAL.range(node.from, node.to))
-            if (mermaidSourceShown(state, node.from, node.to)) {
-              activeRegions.push({ from: node.from, to: node.to })
-            } else {
-              ranges.push({
-                from: node.from,
-                to: node.to,
-                deco: Decoration.replace({ widget: new MermaidWidget(mermaidCode, node.from, node.to) }),
-              })
-            }
           }
           break
         }
@@ -1646,9 +1695,22 @@ function collectRange(
           if (isBlockActive(state, node.from, node.to)) {
             activeRegions.push({ from: node.from, to: node.to })
             pushBlockLines(state, node.from, node.to, 'cm-md-table', ranges)
-            if (dialect.looseEmphasis) {
-              let at = node.from
-              for (const line of state.doc.sliceString(node.from, node.to).split('\n')) {
+            let at = node.from
+            for (const line of state.doc.sliceString(node.from, node.to).split('\n')) {
+              const quoteLen = QUOTE_PREFIX_RE.exec(line)?.[0].length ?? 0
+              if (quoteLen > 0) {
+                ranges.push({ from: at, to: at + quoteLen, deco: QUOTEMARK_DECO })
+                excluded.push({ from: at, to: at + quoteLen })
+              }
+              // 源码态把每个未转义管道符标成不透明/排除边界，杜绝 `$5 | $10` 或 `==a | b==` 跨列误配
+              for (let pi = quoteLen; pi < line.length; pi++) {
+                if (line[pi] === '\\' && line[pi + 1] === '|') { pi++; continue }
+                if (line[pi] === '|') {
+                  excluded.push({ from: at + pi, to: at + pi + 1 })
+                  opaque.push({ from: at + pi, to: at + pi + 1 })
+                }
+              }
+              if (dialect.looseEmphasis) {
                 for (const cell of rowCellRanges(line)) {
                   const cellFrom = at + cell.from
                   const cellTo = at + cell.to
@@ -1680,11 +1742,14 @@ function collectRange(
                     }
                   }
                 }
-                at += line.length + 1
               }
+              at += line.length + 1
             }
             return false
           }
+          // 渲染态整张表由 TableWidget 托管：加入 excluded / opaque，避免文档级公式/高亮/脚注扫描在 TableWidget 内部重复发射重叠装饰
+          excluded.push({ from: node.from, to: node.to })
+          opaque.push({ from: node.from, to: node.to })
           const marks = searchSpansIn(state, node.from, node.to)
           if (marks.length > 0) activeRegions.push({ from: node.from, to: node.to })
           ranges.push({
@@ -1814,17 +1879,24 @@ function collectRange(
         case 'CommentBlock': {
           const raw = state.doc.sliceString(node.from, node.to)
           if (name === 'HTMLBlock' && tryPushHtmlImg(node.from, raw)) return false
+          // HTML 块与注释块内部绝不参与公式/高亮/脚注扫描（无论展开或渲染态）
+          excluded.push({ from: node.from, to: node.to })
+          opaque.push({ from: node.from, to: node.to })
           zones.push(BLOCK_ZONE.range(node.from, node.to))
           searchTargets.push(SEARCH_TARGET_VAL.range(node.from, node.to))
           if (isBlockActive(state, node.from, node.to) || searchCurrentIn(state, node.from, node.to)) {
             activeRegions.push({ from: node.from, to: node.to })
             return false
           }
-          opaque.push({ from: node.from, to: node.to })
+          const firstLine = state.doc.lineAt(node.from)
+          const hasQuote = QUOTE_PREFIX_RE.test(firstLine.text.slice(0, node.from - firstLine.from))
+          const cleanHtml = hasQuote
+            ? raw.split('\n').map((l, idx) => (idx === 0 ? l : l.replace(QUOTE_PREFIX_RE, ''))).join('\n')
+            : raw
           ranges.push({
             from: node.from,
             to: node.to,
-            deco: Decoration.replace({ widget: new HTMLWidget(raw, true, node.from, node.to, base) }),
+            deco: Decoration.replace({ widget: new HTMLWidget(cleanHtml, true, node.from, node.to, base) }),
           })
           return false
         }
@@ -2110,13 +2182,13 @@ function collectRange(
     )
   }
 
-  // 4. 过滤掉完全落在公式 widget 区间内部的 HIDE_DECO（O(R)）
+  // 4. 过滤掉完全落在公式 widget 区间内部的 HIDE_DECO / QUOTEMARK_DECO（O(R)）
   if (widgetMath.length > 0) {
     widgetMath.sort((a, b) => a.from - b.from || a.to - b.to)
     let writeIdx = 0
     for (let i = 0; i < ranges.length; i++) {
       const entry = ranges[i]
-      if (entry.deco === HIDE_DECO && insideAnySpan(widgetMath, entry.from, entry.to)) continue
+      if ((entry.deco === HIDE_DECO || entry.deco === QUOTEMARK_DECO) && insideAnySpan(widgetMath, entry.from, entry.to)) continue
       ranges[writeIdx++] = entry
     }
     ranges.length = writeIdx

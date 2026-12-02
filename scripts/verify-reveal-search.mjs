@@ -123,6 +123,13 @@ const REVEAL_DOC = [
   '> **“粗”***“斜”*未加粗**“粗2”**',            // 28
   // 引用块内含行内代码+中文括号的连续加粗，后接未加粗文字
   '> **采用 `GRU`（门控循环单元）**的未加粗方案，对比**采用 `LSTM`（长短期记忆）**的基线', // 29
+  // v2.7.34 多级引用、共享定界符串边界与嵌套组合
+  '> ***粗斜体*** 普通',                                                   // 30
+  '> **粗体*斜体*** 普通',                                                 // 31
+  '> *斜体**粗体*** 普通',                                                 // 32
+  '> ***斜体*粗体** 普通',                                                 // 33
+  '> > **双层引用加粗** 普通',                                             // 34
+  '> > > 普通文字',                                                        // 35
 ].join('\n')
 
 const LINK = '[链接文字](https://example.com)'
@@ -196,6 +203,16 @@ const REVEAL_CASES = [
   ['引用块紧贴粗斜·光标在粗体内：仅第一段 ** 显形', 28, '“粗”', 1, '**“粗”**“斜”未加粗“粗2”', (r) => r.quote && r.markers === '**¦**'],
   ['引用块紧贴粗斜·光标在斜体内：仅中间 * 显形', 28, '“斜”', 1, '“粗”*“斜”*未加粗“粗2”', (r) => r.quote && r.markers === '*¦*'],
   ['引用块代码+括号加粗·光标在未加粗方案：零标记显形', 29, '的未加粗方案', 2, '采用 GRU（门控循环单元）的未加粗方案，对比采用 LSTM（长短期记忆）的基线', (r) => r.quote && r.markers === ''],
+  // v2.7.34 共享定界符串边界联动披露与多级引用前缀同步显形
+  ['引用块粗斜体·起点边界：*** 全部同步显形（不漏内层 **）', 30, '***粗斜体***', 0, '> ***粗斜体*** 普通', (r) => r.quote && r.markers.replace(/¦/g, '') === '>******'],
+  ['引用块粗斜体·终点边界：*** 全部同步显形', 30, '***粗斜体***', '***粗斜体***'.length, '***粗斜体*** 普通', (r) => r.quote && r.markers.replace(/¦/g, '') === '******'],
+  ['引用块粗体嵌斜体·共享终点：外层 ** 与内层 * 同步显形', 31, '**粗体*斜体***', '**粗体*斜体***'.length, '**粗体*斜体*** 普通', (r) => r.quote && r.markers.replace(/¦/g, '') === '******'],
+  ['引用块斜体嵌粗体·共享终点：外层 * 与内层 ** 同步显形', 32, '*斜体**粗体***', '*斜体**粗体***'.length, '*斜体**粗体*** 普通', (r) => r.quote && r.markers.replace(/¦/g, '') === '******'],
+  ['引用块斜体在粗体前·共享起点：外层 ** 与内层 * 同步显形', 33, '***斜体*粗体**', 0, '> ***斜体*粗体** 普通', (r) => r.quote && r.markers.replace(/¦/g, '') === '>******'],
+  ['双层引用·光标在正文首字前：两层 > 与 ** 同步显形', 34, '**双层', 0, '> > **双层引用加粗** 普通', (r) => r.quote && r.markers.replace(/¦/g, '') === '>>****'],
+  ['双层引用·光标在正文文字里：两层 > 同步隐藏', 34, '普通', 1, '双层引用加粗 普通', (r) => r.quote && r.markers === ''],
+  ['三层引用·光标在正文首字前：三层 > 同步显形', 35, '普通文字', 0, '> > > 普通文字', (r) => r.quote && r.markers.replace(/¦/g, '') === '>>>'],
+  ['三层引用·光标在正文文字里：三层 > 同步隐藏', 35, '普通文字', 2, '普通文字', (r) => r.quote && r.markers === ''],
 ]
 
 // ─── 二、表格里的查找高亮 ─────────────────────────────────────────────────────
@@ -563,6 +580,62 @@ async function main() {
     await evaluate(renderer, `(() => { const input = document.querySelector('.search-panel .search-replace-input'); input.value = 'bb' })()`)
     state = await press('Enter', '.search-panel .search-replace-input', { ctrlKey: true })
     check('全部替换：aaaa → bbbb（重叠的改动不再让编辑器报错）', state.doc === 'bbbb', `缓冲区=${JSON.stringify(state.doc)}`)
+
+    // v2.7.34 引用块内空引用行高亮阻断 + 公式块/代码块/HTML 块/Mermaid 无 > 残留
+    await evaluate(renderer, `document.querySelector('.search-panel .search-close')?.click()`)
+    await sleep(150)
+    const QUOTE_BLOCKS_DOC = [
+      '> 第一段 ==未闭合高亮',
+      '>',
+      '> 第二段 ==另一段',
+      '',
+      '> $$',
+      '> x + y = z',
+      '> $$',
+      '',
+      '> $$a + b = c$$',
+      '',
+      '> ```js',
+      '> const quotedCode = 1',
+      '> ```',
+      '',
+      '> <div class="qbox">',
+      '> 引用HTML内容',
+      '> </div>',
+      '',
+      '> ```mermaid',
+      '> graph TD',
+      '>   A --> B',
+      '> ```',
+      '',
+      '结尾',
+    ].join('\n')
+    await setDoc(QUOTE_BLOCKS_DOC)
+    await focusEditor()
+    await sleep(1000)
+    const qb = JSON.parse(await evaluate(renderer, `(() => {
+      const ls = [...document.querySelectorAll('#editor .cm-content > .cm-line')]
+      const maths = [...document.querySelectorAll('#editor .cm-md-math')]
+      const copyBtns = [...document.querySelectorAll('#editor .code-copy-btn')]
+      const htmlBlocks = [...document.querySelectorAll('#editor .cm-md-html-block')]
+      const mermaids = [...document.querySelectorAll('#editor .cm-md-mermaid')]
+      return JSON.stringify({
+        hl0: ls[0]?.querySelectorAll('.cm-md-highlight').length ?? 0,
+        hl2: ls[2]?.querySelectorAll('.cm-md-highlight').length ?? 0,
+        maths: maths.map((m) => ({ block: m.classList.contains('cm-md-math-block'), err: m.classList.contains('cm-md-math-error'), text: m.textContent.slice(0, 60) })),
+        copyData: copyBtns.map((b) => b.getAttribute('data-code')),
+        htmlTexts: htmlBlocks.map((h) => h.textContent.trim()),
+        mermaidCount: mermaids.length,
+        mermaidReady: mermaids.filter((m) => m.classList.contains('cm-md-mermaid-ready')).length,
+      })
+    })()`))
+    check('引用块内空引用行 > 阻断跨段 == 高亮误匹配', qb.hl0 === 0 && qb.hl2 === 0, JSON.stringify({ hl0: qb.hl0, hl2: qb.hl2 }))
+    check('引用块内多行 $$ 渲染为块级公式且无 > 残留', qb.maths[0]?.block && !qb.maths[0]?.err && !qb.maths[0]?.text.includes('>'), JSON.stringify(qb.maths[0]))
+    check('引用块内单行 $$ 渲染为块级公式且无报错', qb.maths[1]?.block && !qb.maths[1]?.err, JSON.stringify(qb.maths[1]))
+    check('引用块内代码块复制按钮不含 > 前缀', qb.copyData.includes('const quotedCode = 1') && !qb.copyData.some((s) => s.includes('> const')), JSON.stringify(qb.copyData))
+    check('引用块内 HTML 块渲染不含残留 >', qb.htmlTexts.length > 0 && !qb.htmlTexts[0].includes('>'), JSON.stringify(qb.htmlTexts))
+    check('引用块内 Mermaid 图表正常渲染无重叠冲突', qb.mermaidCount === 1 && qb.mermaidReady === 1, JSON.stringify({ c: qb.mermaidCount, r: qb.mermaidReady }))
+
     const errors = JSON.parse(await evaluate(renderer, `JSON.stringify(window.__verifyErrors)`))
     check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))
 

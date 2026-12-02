@@ -241,6 +241,29 @@ try {
   await sleep(200)
   check('点菜单里的「上标」：选中文字被包进 <sup>（菜单不夺焦点）', clicked && (await doc()) === '<sup>甲乙</sup>丙\n\n尾', JSON.stringify(await doc()))
 
+  // v2.7.34 引用块内标题/列表/任务列表命令保留行首 `> ` 前缀（不破坏引用块）
+  const clickFormatMenu = async (label) => {
+    await evaluate(renderer, `document.getElementById('app-menu-btn-format').click()`)
+    await sleep(200)
+    const ok = await evaluate(renderer, `(() => {
+      const row = [...document.querySelectorAll('.colamd-menu-panel .colamd-menu-item')].find((r) => (r.querySelector('.colamd-menu-label')?.textContent ?? '').trim() === ${JSON.stringify(label)})
+      if (!row) return false
+      row.click()
+      return true
+    })()`)
+    await sleep(180)
+    return ok
+  }
+  await setDoc('> 引用正文\n\n尾')
+  await select(4)
+  await press('Digit2', '2', 50, CTRL)
+  check('引用块内按 Ctrl+2 变二级标题保留 > 前缀', (await doc()) === '> ## 引用正文\n\n尾', JSON.stringify(await doc()))
+  await press('Digit2', '2', 50, CTRL)
+  check('引用块内再按 Ctrl+2 恢复普通引用', (await doc()) === '> 引用正文\n\n尾', JSON.stringify(await doc()))
+  check('引用块内点「无序列表」保留 > 前缀', (await clickFormatMenu('无序列表')) && (await doc()) === '> - 引用正文\n\n尾', JSON.stringify(await doc()))
+  check('引用块内点「有序列表」保留 > 前缀', (await clickFormatMenu('有序列表')) && (await doc()) === '> 1. 引用正文\n\n尾', JSON.stringify(await doc()))
+  check('引用块内点「任务列表」保留 > 前缀', (await clickFormatMenu('任务列表')) && (await doc()) === '> - [ ] 引用正文\n\n尾', JSON.stringify(await doc()))
+
   const errors = JSON.parse(await evaluate(renderer, `JSON.stringify(window.__verifyErrors)`))
   check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))
 

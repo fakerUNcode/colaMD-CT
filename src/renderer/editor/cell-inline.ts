@@ -609,21 +609,37 @@ function pairDelimiters(text: string, scanned: Scan, loose: boolean): Pair[] {
     const openOk = after !== '' && !/\s/.test(after) && !(ch === '_' && before !== '' && guard.test(before))
     const closeOk = from > 0 && region[from - 1] === region[from] && !/\s/.test(before) && !(ch === '_' && after !== '' && guard.test(after))
     const delim: Delim = { char: ch, from, len, region: region[from], openOk, closeOk, usedClose: 0, usedOpen: 0 }
-    // 先尽量当闭侧：从左端起，一截一截地和最近的同型开侧配
+    // 先尽量当闭侧：从左端起，一截一截地和最近的同型开侧配（与正文 live-preview 统一 3 倍数词内护栏与 ~ 长度校验）
     while (delim.closeOk && delim.len - delim.usedClose - delim.usedOpen > 0) {
+      const delimRem = delim.len - delim.usedClose - delim.usedOpen
       let at = -1
       for (let k = stack.length - 1; k >= 0; k--) {
         const open = stack[k]
-        if (open.char === ch && open.region === delim.region && open.len - open.usedOpen - open.usedClose > 0) {
-          at = k
-          break
+        const openRem = open.len - open.usedOpen - open.usedClose
+        if (open.char !== ch || open.region !== delim.region || openRem <= 0) continue
+        if (ch === '~' && open.len !== delim.len) continue
+        if (delim.from <= open.from + open.len) continue
+        if (script) {
+          if (delim.from - (open.from + open.len) > 10) break
+          if (!SCRIPT_CONTENT.test(text.slice(open.from + open.len, delim.from))) continue
         }
+        // CommonMark 3 倍数词内护栏：避免内层 `*` 截断外层 `**` 或 `**` 截断外层 `*`
+        if (
+          (ch === '*' || ch === '_')
+          && ((open.openOk && open.closeOk) || (delim.openOk && delim.closeOk))
+          && (open.len + delim.len) % 3 === 0
+          && (open.len % 3 !== 0 || delim.len % 3 !== 0)
+          && (openRem === 1 || delimRem === 1)
+        ) {
+          continue
+        }
+        at = k
+        break
       }
       if (at < 0) break
       const open = stack[at]
-      // 上下标：夹层内容不合格就不配（往前找更远的开侧只会让夹层更长）
-      if (script && !SCRIPT_CONTENT.test(text.slice(open.from + open.len, delim.from))) break
-      const take = Math.min(2, open.len - open.usedOpen - open.usedClose, delim.len - delim.usedClose - delim.usedOpen)
+      const openRem = open.len - open.usedOpen - open.usedClose
+      const take = !script && openRem >= 2 && delimRem >= 2 ? 2 : 1
       open.usedOpen += take
       delim.usedClose += take
       pairs.push({
