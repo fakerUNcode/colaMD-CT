@@ -473,17 +473,19 @@ function tableCellAnchor(view: EditorView, widget: HTMLElement, e: MouseEvent): 
   return tableCellStart(line.text, line.from, Math.max(0, cellIndex))
 }
 
-/** 表格源码行里第 index 格的起始位置。 */
+/** 表格源码行里第 index 格的起始位置（兼容引用前缀 `> ` 与缩进表格）。 */
 function tableCellStart(text: string, from: number, index: number): number {
-  const trimmed = text.trimStart()
-  const leadingSpaces = text.length - trimmed.length
+  const quoteLen = /^(?:[ \t]*> ?)+/.exec(text)?.[0].length ?? 0
+  const body = text.slice(quoteLen)
+  const trimmed = body.trimStart()
+  const leadingSpaces = quoteLen + (body.length - trimmed.length)
   const hasLeadingPipe = trimmed.startsWith('|')
 
   const starts: number[] = []
   let i = 0
 
   if (hasLeadingPipe) {
-    const firstPipe = text.indexOf('|')
+    const firstPipe = text.indexOf('|', quoteLen)
     i = firstPipe + 1
     starts.push(from + i)
   } else {

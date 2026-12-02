@@ -29,9 +29,23 @@ export interface TableModel {
 
 // ─── 解析与序列化 ─────────────────────────────────────────────────────────────
 
+const QUOTE_PREFIX_RE = /^(?:[ \t]*> ?)+/
+
+function stripTableLinePrefix(line: string): string {
+  return line.replace(QUOTE_PREFIX_RE, '')
+}
+
+/** 计算表格续行（第 2 行起）需要保留的容器前缀（如引用 `> `、`> > `、列表缩进 `  ` 或 `>   `）。 */
+function tableContinuationPrefix(doc: EditorState['doc'], tableFrom: number): string {
+  const firstLine = doc.lineAt(tableFrom)
+  const raw = firstLine.text.slice(0, tableFrom - firstLine.from)
+  if (/^(?:[ \t]*> ?)*[ \t]*$/.test(raw)) return raw
+  return QUOTE_PREFIX_RE.exec(raw)?.[0] ?? ''
+}
+
 /** 一行源码按未转义 `|` 拆单元格；`\|` 还原成字面量。与 live-preview 的 parseTableCells 同规矩。 */
 function splitRow(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+  const trimmed = stripTableLinePrefix(line).trim().replace(/^\|/, '').replace(/\|$/, '')
   const cells: string[] = []
   let current = ''
   for (let i = 0; i < trimmed.length; i++) {
@@ -70,9 +84,9 @@ function alignOfDelimiter(cell: string): ColumnAlign {
  * 返回 null。后者是防御：表格后不空一行时语法节点会把下一行吞进来，把它当
  * 表格行重写会改坏用户的正文，宁可拒绝操作。 */
 export function parseTableModel(source: string): TableModel | null {
-  const lines = source.split('\n').filter((line) => line.trim() !== '')
+  const lines = source.split('\n').filter((line) => stripTableLinePrefix(line).trim() !== '')
   if (lines.length < 2) return null
-  if (lines.some((line) => !line.includes('|'))) return null
+  if (lines.some((line) => !stripTableLinePrefix(line).includes('|'))) return null
   const header = splitRow(lines[0])
   const delimiter = splitRow(lines[1])
   if (!isDelimiterRow(delimiter)) return null
@@ -94,8 +108,8 @@ function escapeCell(text: string): string {
   return text.replace(/\r?\n/g, '<br>').replaceAll('|', '\\|')
 }
 
-/** 网格 → 源码块：竖线对齐，空行距随最宽单元格走。 */
-export function serializeTableModel(model: TableModel): string {
+/** 网格 → 源码块：竖线对齐，空行距随最宽单元格走；续行保留所在引用/列表容器前缀。 */
+export function serializeTableModel(model: TableModel, continuationPrefix = ''): string {
   const width = model.aligns.length
   const escaped = model.rows.map((row) => row.map(escapeCell))
   const widths: number[] = []
@@ -122,10 +136,10 @@ export function serializeTableModel(model: TableModel): string {
   })
   const lines: string[] = [
     `| ${escaped[0].map((cell, c) => pad(cell, widths[c], model.aligns[c])).join(' | ')} |`,
-    `| ${delimiter.join(' | ')} |`,
+    `${continuationPrefix}| ${delimiter.join(' | ')} |`,
   ]
   for (let r = 1; r < escaped.length; r++) {
-    lines.push(`| ${escaped[r].map((cell, c) => pad(cell, widths[c], model.aligns[c])).join(' | ')} |`)
+    lines.push(`${continuationPrefix}| ${escaped[r].map((cell, c) => pad(cell, widths[c], model.aligns[c])).join(' | ')} |`)
   }
   return lines.join('\n')
 }
@@ -180,11 +194,12 @@ export function cellAt(state: EditorState, range: TableRange, pos: number): Cell
   }
 }
 
-/** 行内偏移落在第几个单元格里（未转义 `|` 计数；行首那根管道不算分隔）。 */
+/** 行内偏移落在第几个单元格里（未转义 `|` 计数；行首引用前缀与开场管道不算分隔）。 */
 function cellIndexOfOffset(text: string, offset: number): number {
+  const quoteLen = QUOTE_PREFIX_RE.exec(text)?.[0].length ?? 0
   let index = 0
   const limit = Math.min(offset, text.length)
-  for (let i = 0; i < limit; i++) {
+  for (let i = quoteLen; i < limit; i++) {
     if (text[i] === '\\' && text[i + 1] === '|') {
       i++
       continue
@@ -192,7 +207,7 @@ function cellIndexOfOffset(text: string, offset: number): number {
     if (text[i] === '|') index++
   }
   // 行首管道符是「表格行的开场」，不是单元格分隔：count 多计了一根
-  const startsWithPipe = /^\s*\|/.test(text.slice(0, limit + 1))
+  const startsWithPipe = /^\s*\|/.test(text.slice(quoteLen, Math.max(quoteLen, limit + 1)))
   return startsWithPipe ? Math.max(0, index - 1) : index
 }
 
@@ -202,10 +217,11 @@ function cellOffsetInText(text: string, row: number, col: number): number {
   // 源码行：0 = 表头，1 = 分隔行，2+ = 正文。渲染行 0 → 行 0；渲染行 r ≥ 1 → 行 r+1。
   const lineIndex = Math.min(row === 0 ? 0 : row + 1, lines.length - 1)
   const target = lines[lineIndex] ?? ''
+  const quoteLen = QUOTE_PREFIX_RE.exec(target)?.[0].length ?? 0
   // 落点跳过管道符后面的那个空格，直接站在内容前（Typora 的手感）
   const afterPipe = (i: number): number => i + 1 + (target[i + 1] === ' ' ? 1 : 0)
   const starts: number[] = []
-  const firstPipe = target.indexOf('|')
+  const firstPipe = target.indexOf('|', quoteLen)
   if (firstPipe >= 0) starts.push(afterPipe(firstPipe))
   for (let i = firstPipe + 1; i < target.length; i++) {
     if (target[i] === '\\' && target[i + 1] === '|') {
@@ -214,7 +230,7 @@ function cellOffsetInText(text: string, row: number, col: number): number {
     }
     if (target[i] === '|') starts.push(afterPipe(i))
   }
-  const within = starts[Math.min(col, starts.length - 1)] ?? 0
+  const within = starts[Math.min(col, starts.length - 1)] ?? quoteLen
   let before = 0
   for (let i = 0; i < lineIndex; i++) before += (lines[i]?.length ?? 0) + 1
   return before + within
@@ -230,16 +246,23 @@ export type TableAction =
 /** 把 model 重写回文档。caretOutside=true（默认，右键菜单/渲染态提交）时光标落在
  * 表格外——表格保持渲染；false（源码态键盘流）时光标落进 (row, col) 格。 */
 function applyModel(view: EditorView, range: TableRange, model: TableModel, cursorRow: number, cursorCol: number, caretOutside = true): boolean {
-  const text = serializeTableModel(model)
+  const continuationPrefix = tableContinuationPrefix(view.state.doc, range.from)
+  const text = serializeTableModel(model, continuationPrefix)
   // 新文档长度要自己算：此刻 view.state 还是旧文档（表头表尾一改长度就变了），
   // 拿旧长度当上界会把「出块 +1」吞掉，光标停在表格末端（闭区间的 to 上），
   // isBlockActive 判成「块内」→ 表格退源码。
   const newLength = view.state.doc.length - (range.to - range.from) + text.length
   let cursorAt: number
   if (caretOutside) {
-    // 落在表格结束之后（跨过换行才算「出块」：isBlockActive 是两端闭区间）
+    // 落在表格结束之后（跨过换行才算「出块」：isBlockActive 是两端闭区间）；
+    // 若表格紧贴文档末尾且无尾换行，则退回到表格之前一行，保持表格渲染态。
     cursorAt = range.from + text.length
-    if (cursorAt < newLength) cursorAt++
+    if (cursorAt < newLength) {
+      cursorAt++
+    } else {
+      const firstLineFrom = view.state.doc.lineAt(range.from).from
+      if (firstLineFrom > 0) cursorAt = firstLineFrom - 1
+    }
   } else {
     cursorAt = range.from + cellOffsetInText(text, Math.max(0, Math.min(cursorRow, model.rows.length - 1)), Math.max(0, Math.min(cursorCol, model.aligns.length - 1)))
   }
@@ -318,11 +341,14 @@ export function runTableAction(
       return applyModel(view, range, model, row, col, caretOutside)
     }
     case 'deleteTable': {
-      // 连同表格后面的换行一起清掉，免得留下一个空行壳
-      let to = range.to
+      // 连同表格首行容器前缀与后面的换行一起清掉，免得留下孤立 `> ` 或空行壳
       const doc = view.state.doc
+      const firstLine = doc.lineAt(range.from)
+      const lead = firstLine.text.slice(0, range.from - firstLine.from)
+      const deleteFrom = /^(?:[ \t]*> ?)*[ \t]*$/.test(lead) ? firstLine.from : range.from
+      let to = range.to
       if (to < doc.length && doc.sliceString(to, to + 1) === '\n') to++
-      view.dispatch({ changes: { from: range.from, to, insert: '' }, userEvent: 'delete.selection' })
+      view.dispatch({ changes: { from: deleteFrom, to, insert: '' }, userEvent: 'delete.selection' })
       return true
     }
   }
@@ -928,7 +954,7 @@ export function setRememberTableWidths(on: boolean): void {
 
 /** 表格的稳定键：表头行内容 + 列数。改单元格内容不丢列宽，改表头才会重置。 */
 export function tableWidthKey(source: string): string {
-  const firstLine = source.split('\n', 1)[0] ?? ''
+  const firstLine = stripTableLinePrefix(source.split('\n', 1)[0] ?? '').trim()
   let hash = 5381
   for (let i = 0; i < firstLine.length; i++) hash = ((hash << 5) + hash + firstLine.charCodeAt(i)) | 0
   const cols = Math.max(0, splitRow(firstLine).length)

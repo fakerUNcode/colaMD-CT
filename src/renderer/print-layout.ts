@@ -15,7 +15,9 @@
 // 异步的，等不到。所以这里直接开，导出结束再还原；拿不到内部字段时安全失败，
 // 导出退回原来的行为（宁可少渲染，不要崩）。
 
+import { forceParsing, syntaxTree } from '@codemirror/language'
 import { getEditorScroller, getEditorView } from './editor/editor'
+import { decorationsRefreshEffect } from './editor/live-preview'
 
 const STYLE_ID = 'colamd-paper-layout'
 /** 纸上的标记类。与 `exporting` 分开：那个管「藏起光标与属性区」，这个管「摊平」。 */
@@ -76,10 +78,22 @@ function setFullRender(on: boolean): boolean {
  * 返回 false 表示当前没有编辑器（比如源模式），调用方照旧继续。
  */
 export async function renderWholeDocument(): Promise<boolean> {
+  const view = getEditorView()
   const ok = setFullRender(true)
+  // 长文档在导出图片 / PDF / HTML 前必须强制把 Lezer 惰性语法树推进至文末并刷新装饰，
+  // 否则首屏之后的 HTML 块、表格、公式与 Mermaid 图表尚未解析成 widget 就被导出截取。
+  if (view && syntaxTree(view.state).length < view.state.doc.length) {
+    forceParsing(view, view.state.doc.length, 2000)
+    view.dispatch({ effects: decorationsRefreshEffect.of(null) })
+  }
   await nextFrame()
   const deadline = Date.now() + RENDER_TIMEOUT_MS
   while (!fullyRendered() && Date.now() < deadline) await nextFrame()
+  if (view && syntaxTree(view.state).length < view.state.doc.length) {
+    forceParsing(view, view.state.doc.length, 2000)
+    view.dispatch({ effects: decorationsRefreshEffect.of(null) })
+    await nextFrame()
+  }
   return ok
 }
 

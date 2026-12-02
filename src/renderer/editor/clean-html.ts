@@ -239,6 +239,29 @@ function isCodeFenceEnd(line: HTMLElement): boolean {
   return line.classList.contains('cm-md-codeblock-last') || /^(`{3,}|~{3,})\s*$/.test((line.textContent ?? '').trim())
 }
 
+function codeLineText(line: HTMLElement): string {
+  if (!line.childNodes || line.childNodes.length === 0) return line.textContent ?? ''
+  let out = ''
+  const walk = (node: Node): void => {
+    if (node.nodeType === 3) {
+      out += node.textContent ?? ''
+      return
+    }
+    const el = node as HTMLElement
+    if (
+      el.classList
+      && (el.classList.contains('cm-md-quotemark') || el.classList.contains('cm-md-marker') || el.classList.contains('code-copy-btn'))
+    ) {
+      return
+    }
+    if (node.childNodes) {
+      for (let i = 0; i < node.childNodes.length; i++) walk(node.childNodes[i])
+    }
+  }
+  walk(line)
+  return out
+}
+
 function renderCode(lines: HTMLElement[]): string {
   // 第一行是首行围栏，最后一行是收尾围栏；若选区只截取内部几行，则不截断内容
   let body = lines
@@ -248,7 +271,7 @@ function renderCode(lines: HTMLElement[]): string {
   if (body.length > 0 && isCodeFenceEnd(body[body.length - 1])) {
     body = body.slice(0, -1)
   }
-  const code = body.map((line) => line.textContent ?? '').join('\n')
+  const code = body.map((line) => codeLineText(line)).join('\n')
   return `<pre><code>${escapeText(code)}</code></pre>`
 }
 
@@ -261,10 +284,13 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
   if (kind === 'table') {
     const table = lines[0].querySelector<HTMLElement>('.cm-md-table-widget')
     if (!table) return ''
-    // 表格本身是语义标签，编辑器自己的东西只有类名和定位属性。
+    // 表格本身是语义标签，编辑器自己的东西只有类名、定位属性和列宽拖拽把手。
     // 单元格里的行内公式外面还套着一层 `<span class="cm-md-math">`，整棵克隆会
-    // 把它带出去（#198 合进来之后暴露的），所以先拆外壳再剥类名。
+    // 把它带出去（#198 合进来之后暴露的），所以先拆外壳再清把手、剥类名。
     const clone = table.cloneNode(true) as HTMLElement
+    for (const resizer of Array.from(clone.querySelectorAll('.cm-md-col-resizer'))) {
+      resizer.remove()
+    }
     for (const shell of Array.from(clone.querySelectorAll<HTMLElement>('.cm-md-math, .cm-md-mermaid-ready'))) {
       shell.replaceWith(...Array.from(shell.childNodes))
     }
@@ -322,8 +348,16 @@ function blocksHTML(nodes: Node[], ownerDepth = -1): string {
         next += 1
       }
       quoteEnd = next
-      // 只重建带列表归属的引用；普通引用保留既有处理，整段只扫描一次。
-      if (group.some(line => listContext(line))) {
+      // 引用块内含列表、表格、标题、代码块、分隔线或图表时，剥掉外层引用类递归重建内部块结构；
+      // 普通纯段落引用保留既有处理，整段只扫描一次。
+      const hasStructuredBlock = group.some((line) =>
+        Boolean(listContext(line))
+        || line.querySelector('.cm-md-table-widget, .cm-md-mermaid svg') !== null
+        || line.classList.contains('cm-md-codeblock')
+        || line.classList.contains('cm-md-hr')
+        || /cm-md-atxheading[1-6]/.test(line.className),
+      )
+      if (hasStructuredBlock) {
         const inner = group.map(line => {
           const clone = line.cloneNode(true) as HTMLElement
           clone.classList.remove('cm-md-blockquote')

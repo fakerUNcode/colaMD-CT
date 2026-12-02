@@ -122,18 +122,26 @@ function selectedLines(view: EditorView): { from: number; to: number; lines: str
   return { from: startLine.from, to: endLine.to, lines }
 }
 
-/** 在选中行的行首加/去列表前缀（toggle）。 */
+const QUOTE_PREFIX_RE = /^(?:[ \t]*> ?)+/
+
+function splitQuotePrefix(line: string): { quote: string; body: string } {
+  const quote = QUOTE_PREFIX_RE.exec(line)?.[0] ?? ''
+  return { quote, body: line.slice(quote.length) }
+}
+
+/** 在选中行的行首加/去列表前缀（toggle），引用块内自动保留行首 `> ` 前缀。 */
 function toggleList(view: EditorView, ordered: boolean): void {
   const { from, to, lines } = selectedLines(view)
   // 已经是同类列表就整体去掉，否则换成目标列表
   const bulletRe = /^(\s*)([-*+])\s+/
   const orderedRe = /^(\s*)(\d+)\.\s+/
-  const isSameKind = lines.every((l) => (ordered ? orderedRe.test(l) : bulletRe.test(l)))
-  const next = lines
-    .map((line, i) => {
-      if (isSameKind) return line.replace(ordered ? orderedRe : bulletRe, '$1')
-      const stripped = line.replace(bulletRe, '$1').replace(orderedRe, '$1')
-      return ordered ? stripped.replace(/^(\s*)/, `$1${i + 1}. `) : stripped.replace(/^(\s*)/, `$1- `)
+  const split = lines.map(splitQuotePrefix)
+  const isSameKind = split.every(({ body }) => (ordered ? orderedRe.test(body) : bulletRe.test(body)))
+  const next = split
+    .map(({ quote, body }, i) => {
+      if (isSameKind) return quote + body.replace(ordered ? orderedRe : bulletRe, '$1')
+      const stripped = body.replace(bulletRe, '$1').replace(orderedRe, '$1')
+      return quote + (ordered ? stripped.replace(/^(\s*)/, `$1${i + 1}. `) : stripped.replace(/^(\s*)/, '$1- '))
     })
     .join('\n')
 
@@ -143,16 +151,17 @@ function toggleList(view: EditorView, ordered: boolean): void {
 
 const TASK_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s+/
 
-/** 任务列表：整段已是任务列表则退回普通段落，否则把（列表）行换成 `- [ ] ` 任务。 */
+/** 任务列表：整段已是任务列表则退回普通段落，否则把（列表）行换成 `- [ ] ` 任务（引用块内保留 `> `）。 */
 function toggleTaskList(view: EditorView): void {
   const { from, to, lines } = selectedLines(view)
   const bulletRe = /^(\s*)([-*+]|\d+[.)])\s+/
-  const allTasks = lines.every((l) => TASK_RE.test(l))
-  const next = lines
-    .map((line) => {
-      if (allTasks) return line.replace(TASK_RE, '$1')
-      const stripped = line.replace(TASK_RE, '$1').replace(bulletRe, '$1')
-      return stripped.replace(/^(\s*)/, '$1- [ ] ')
+  const split = lines.map(splitQuotePrefix)
+  const allTasks = split.every(({ body }) => TASK_RE.test(body))
+  const next = split
+    .map(({ quote, body }) => {
+      if (allTasks) return quote + body.replace(TASK_RE, '$1')
+      const stripped = body.replace(TASK_RE, '$1').replace(bulletRe, '$1')
+      return quote + stripped.replace(/^(\s*)/, '$1- [ ] ')
     })
     .join('\n')
   view.dispatch({ changes: { from, to, insert: next }, userEvent: 'input' })
@@ -165,15 +174,16 @@ const ATX_RE = /^(\s*)(#{1,6})(\s+|$)/
 
 function setHeadingLevel(view: EditorView, level: number): void {
   const { from, to, lines } = selectedLines(view)
-  const isSameLevel = lines.every((l) => {
-    const match = ATX_RE.exec(l)
+  const split = lines.map(splitQuotePrefix)
+  const isSameLevel = split.every(({ body }) => {
+    const match = ATX_RE.exec(body)
     return match ? match[2].length === level : false
   })
-  const next = lines
-    .map((line) => {
-      const stripped = line.replace(ATX_RE, '$1')
+  const next = split
+    .map(({ quote, body }) => {
+      const stripped = body.replace(ATX_RE, '$1')
       // toggle：再按一次同级标题 = 回正文
-      return isSameLevel || level === 0 ? stripped : stripped.replace(/^(\s*)/, `$1${'#'.repeat(level)} `)
+      return quote + (isSameLevel || level === 0 ? stripped : stripped.replace(/^(\s*)/, `$1${'#'.repeat(level)} `))
     })
     .join('\n')
   view.dispatch({ changes: { from, to, insert: next }, userEvent: 'input' })
@@ -184,13 +194,14 @@ function stepHeading(view: EditorView, direction: 1 | -1): void {
   const { from, to, lines } = selectedLines(view)
   const next = lines
     .map((line) => {
-      const match = ATX_RE.exec(line)
+      const { quote, body } = splitQuotePrefix(line)
+      const match = ATX_RE.exec(body)
       if (match) {
         const level = Math.min(6, Math.max(1, match[2].length + direction))
-        return line.replace(ATX_RE, `$1${'#'.repeat(level)} `)
+        return quote + body.replace(ATX_RE, `$1${'#'.repeat(level)} `)
       }
       // 正文行：提升从六级起步（离正文最近），降级从一级起步
-      return line.replace(/^(\s*)/, `$1${direction === 1 ? '# ' : '###### '}`)
+      return quote + body.replace(/^(\s*)/, `$1${direction === 1 ? '# ' : '###### '}`)
     })
     .join('\n')
   view.dispatch({ changes: { from, to, insert: next }, userEvent: 'input' })

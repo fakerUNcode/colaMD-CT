@@ -251,7 +251,12 @@ try {
     ['*a*b', '<em>a</em>b'],
     ['**a**和**b**', '<strong>a</strong>和<strong>b</strong>'],
     ['**a****b**', '<strong>a</strong><strong>b</strong>'],
-    ['*a**b*', '<em>a</em><em>b</em>'],
+    // 统一 CommonMark 3 倍数词内护栏后，*a**b* 按规范保住中间字面 **，并支持粗体嵌斜体/斜体嵌粗体与删除线嵌下标
+    ['*a**b*', '<em>a**b</em>'],
+    ['**粗体里的*“斜体”*文字**普通', '<strong>粗体里的<em>“斜体”</em>文字</strong>普通'],
+    ['**粗体里的*斜体***普通', '<strong>粗体里的<em>斜体</em></strong>普通'],
+    ['*斜体里的**粗体***普通', '<em>斜体里的<strong>粗体</strong></em>普通'],
+    ['~~删除里的 H~2~O 结束~~普通', '<s>删除里的 H<sub>2</sub>O 结束</s>普通'],
     ['~~删**粗**除~~', '<s>删<strong>粗</strong>除</s>'],
     ['$a*b*c$ 与 *d*', '[公式] 与 <em>d</em>'],
     ['2*3*4', '2<em>3</em>4'],
@@ -294,6 +299,136 @@ try {
   }
   const imgWidth = await ev(`document.querySelector('.cm-md-table-widget tbody td:last-child img')?.getAttribute('width')`)
   report.check('格子里的 <img width> 生效', imgWidth === '30', `width=${imgWidth}`)
+
+  // ── 嵌套容器表格（引用内表格、引用+列表内表格、列表内表格、文末表格、HTML 导出）──
+  const NESTED_TABLE_DOC = [
+    '> | 字段 | 说明 |',
+    '> | --- | --- |',
+    '> | **甲** | $x_1$ |',
+    '> | $5 | $10 |',
+    '',
+    '> - **速览**：',
+    '>',
+    '>   | 场景 | 输出 |',
+    '>   | --- | ---: |',
+    '>   | **典型** | 100 |',
+    '',
+    '- 列表表格：',
+    '',
+    '  | 列一 | 列二 |',
+    '  | --- | --- |',
+    '  | **值1** | 值2 |',
+    '',
+    '结尾',
+  ].join('\n')
+  await setDoc(NESTED_TABLE_DOC)
+  await sleep(450)
+  const nestedInfo = JSON.parse(await ev(`(() => {
+    const tables = [...document.querySelectorAll('#editor .cm-md-table-widget')]
+    return JSON.stringify(tables.map((t) => ({
+      rows: [...t.querySelectorAll('tr')].map((tr) => [...tr.children].map((td) => td.textContent)),
+      resizers: t.querySelectorAll('.cm-md-col-resizer').length,
+      maths: t.querySelectorAll('.cm-md-math').length,
+    })))
+  })()`))
+  report.check('引用内表格无多余 > 列且 $5/$10 不跨列误配公式',
+    nestedInfo.length === 3
+    && nestedInfo[0].rows[0].join('|') === '字段|说明'
+    && nestedInfo[0].rows[1][0] === '甲'
+    && nestedInfo[0].rows[2].join('|') === '$5|$10'
+    && nestedInfo[0].resizers === 2
+    && nestedInfo[0].maths === 1,
+    JSON.stringify(nestedInfo[0]))
+  report.check('引用+列表内表格无多余 > 列且内容完整',
+    nestedInfo[1]?.rows.length === 2 && nestedInfo[1].rows[0].join('|') === '场景|输出' && nestedInfo[1].rows[1].join('|') === '典型|100',
+    JSON.stringify(nestedInfo[1]))
+
+  // 点击引用内表格 **甲** 格：就地进入 contenteditable 并显形 **甲**（不退回整表源码），修改并失焦提交后保留 > 前缀
+  await ev(`(() => {
+    const t = document.querySelectorAll('#editor .cm-md-table-widget')[0]
+    const td = t.querySelectorAll('tr')[1].children[0]
+    const r = td.getBoundingClientRect()
+    td.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: r.left + 8, clientY: r.top + 8 }))
+    return true
+  })()`)
+  await sleep(220)
+  const qEditState = JSON.parse(await ev(`(() => {
+    const td = document.querySelector('#editor .cm-md-cell-editing')
+    const t = document.querySelectorAll('#editor .cm-md-table-widget')[0]
+    return JSON.stringify({
+      stillRendered: !!t && t.querySelectorAll('tr').length === 3,
+      tag: td?.tagName ?? null,
+      text: td?.textContent ?? null,
+      markers: td ? [...td.querySelectorAll('.cm-md-marker')].map((e) => e.textContent) : [],
+    })
+  })()`))
+  report.check('点击引用内表格单元格就地编辑并显形 ** 标记（不退整表源码）',
+    qEditState.stillRendered && qEditState.tag === 'TD' && qEditState.text === '**甲**' && qEditState.markers.join('') === '****',
+    JSON.stringify(qEditState))
+  await ev(`(() => {
+    const td = document.querySelector('#editor .cm-md-cell-editing')
+    const s = td?.querySelector('strong')
+    if (s) s.textContent = '甲改'
+    td?.blur()
+    return true
+  })()`)
+  await sleep(220)
+  const afterQEdit = await doc()
+  report.check('引用内表格编辑提交后每行保留 > 前缀且表格保持渲染',
+    afterQEdit.includes('> | **甲改**') && afterQEdit.includes('\n> | ---') && afterQEdit.includes('\n> | $5')
+    && (await ev(`document.querySelectorAll('#editor .cm-md-table-widget').length === 3`)),
+    afterQEdit.split('\n').slice(0, 5).join(' / '))
+
+  // 列表内表格编辑提交后保留行首 2 空格缩进
+  await ev(`(() => {
+    const t = document.querySelectorAll('#editor .cm-md-table-widget')[2]
+    const td = t.querySelectorAll('tr')[1].children[0]
+    const r = td.getBoundingClientRect()
+    td.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: r.left + 8, clientY: r.top + 8 }))
+    return true
+  })()`)
+  await sleep(220)
+  await ev(`(() => {
+    const td = document.querySelector('#editor .cm-md-cell-editing')
+    const s = td?.querySelector('strong')
+    if (s) s.textContent = '值99'
+    td?.blur()
+    return true
+  })()`)
+  await sleep(220)
+  const afterListEdit = await doc()
+  report.check('列表内表格编辑提交后保留 2 空格缩进',
+    afterListEdit.includes('\n  | **值99**') && afterListEdit.includes('\n  | ---'),
+    afterListEdit.split('\n').slice(-7).join(' / '))
+
+  // 导出 HTML：引用内表格保留 <blockquote> + <table>，且无 &gt; 残留或 data-col 拖拽把手泄漏
+  const exportedNestedHtml = await ev(`window.__colamdExportDocumentHTML()`)
+  report.check('引用内表格导出 HTML 保留 <blockquote> 内含 <table> 且不含列宽把手 div',
+    exportedNestedHtml.includes('<blockquote>') && /<table[\s>]/.test(exportedNestedHtml)
+    && !exportedNestedHtml.includes('&gt;') && !exportedNestedHtml.includes('data-col='),
+    exportedNestedHtml.slice(0, 400))
+
+  // 文末无尾换行表格编辑提交后保持渲染不退源码
+  await setDoc('首段\n\n| A | B |\n| --- | --- |\n| **1** | 2 |')
+  await ev(`(() => { const c = document.querySelector('#editor .cm-content'); const v = (c.cmTile || c.cmView).root.view; v.dispatch({ selection: { anchor: 0 }, scrollIntoView: false }); return true })()`)
+  await sleep(220)
+  await ev(`(() => {
+    const td = document.querySelector('#editor .cm-md-table-widget tbody td')
+    const r = td.getBoundingClientRect()
+    td.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: r.left + 8, clientY: r.top + 8 }))
+    return true
+  })()`)
+  await sleep(200)
+  await ev(`(() => {
+    const td = document.querySelector('#editor .cm-md-cell-editing')
+    const s = td?.querySelector('strong')
+    if (s) s.textContent = '9'
+    td?.blur()
+    return true
+  })()`)
+  await sleep(220)
+  const eofOk = { rendered: await ev(`!!document.querySelector('#editor .cm-md-table-widget')`), doc: await doc() }
+  report.check('文末无尾换行表格改完提交后保持渲染不退源码', eofOk.rendered === true && eofOk.doc.includes('**9**'), JSON.stringify(eofOk))
 
   const errors = JSON.parse(await ev(`JSON.stringify(window.__verifyErrors ?? [])`))
   report.check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))

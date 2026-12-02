@@ -198,14 +198,18 @@ export function scanMath(text: string, excluded: Excluded[] = []): MathRange[] {
       continue
     }
 
-    // 块公式 `$$...$$`：跨行合法
+    // 块公式 `$$...$$`：跨行合法；若位于引用块内则剥除续行 `> ` 前缀供 KaTeX 渲染，不改动源码区间
     if (maskedCodeAt(text, normExcluded, i + 1) === 36) {
       const close = findUnescaped(text, normExcluded, '$$', i + 2)
       if (close !== -1 && close > i + 2) {
+        let code = sliceMasked(text, normExcluded, i + 2, close)
+        if (code.includes('\n') && hasQuoteLinePrefix(text, normExcluded, i)) {
+          code = stripQuotePrefixesFromMath(code)
+        }
         out.push({
           from: i,
           to: close + 2,
-          code: sliceMasked(text, normExcluded, i + 2, close),
+          code,
           block: isLineStart(text, normExcluded, i) && isLineEnd(text, normExcluded, close + 1),
         })
         i = close + 2
@@ -328,7 +332,10 @@ function scanLatexDelim(src: string, excluded: Excluded[], pos: number): MathRan
   }
   if (end === -1) return null
 
-  const code = sliceMasked(src, excluded, bodyStart, end)
+  let code = sliceMasked(src, excluded, bodyStart, end)
+  if (open === '[' && code.includes('\n') && hasQuoteLinePrefix(src, excluded, pos)) {
+    code = stripQuotePrefixesFromMath(code)
+  }
   if (!code.trim()) return null
   // 行内形式：开头后不能紧跟空白，结尾前不能紧贴空白（与 `$...$` 的规则一致）
   if (open === '(' && (isSpace(code[0]) || isSpace(code[code.length - 1]))) return null
@@ -347,17 +354,41 @@ function scanLatexDelim(src: string, excluded: Excluded[], pos: number): MathRan
   }
 }
 
-/** pos 之前到行首之间是否只有空白（含 pos 位于行首的情形）。 */
+/** pos 之前到行首之间是否只有空白与可选引用前缀 `> `（含 pos 位于行首的情形）。 */
 function isLineStart(src: string, excluded: Excluded[], pos: number): boolean {
   let i = pos - 1
   while (i >= 0) {
     const c = src.charCodeAt(i)
     if (c === 10) break
     const mc = excluded.length > 0 && isPosExcluded(excluded, i) ? 32 : c
-    if (mc !== 32 && mc !== 9) return false
+    if (mc !== 32 && mc !== 9 && mc !== 62 /* '>' */) return false
     i--
   }
   return true
+}
+
+/** pos 所在行在 pos 之前是否只有空白与引用前缀且至少包含一个 `>`。 */
+function hasQuoteLinePrefix(src: string, excluded: Excluded[], pos: number): boolean {
+  let seenQuote = false
+  let i = pos - 1
+  while (i >= 0) {
+    const c = src.charCodeAt(i)
+    if (c === 10) break
+    const mc = excluded.length > 0 && isPosExcluded(excluded, i) ? 32 : c
+    if (mc === 62 /* '>' */) seenQuote = true
+    else if (mc !== 32 && mc !== 9) return false
+    i--
+  }
+  return seenQuote
+}
+
+/** 剥除引用块内多行公式续行行首的 `> ` 前缀，避免 KaTeX 把引用符渲染进公式或报错。 */
+function stripQuotePrefixesFromMath(code: string): string {
+  const lines = code.split('\n')
+  for (let k = 1; k < lines.length; k++) {
+    lines[k] = lines[k].replace(/^(?:[ \t]*> ?)+/, '')
+  }
+  return lines.join('\n')
 }
 
 /** pos 之后到行尾之间是否只有空白（含 pos 位于行尾的情形）。 */
