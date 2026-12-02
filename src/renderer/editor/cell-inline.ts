@@ -278,6 +278,7 @@ export function extractCell(cell: HTMLElement): { text: string; chains: Element[
       return
     }
     if (!(node instanceof Element)) return
+    if (node.classList.contains('cm-md-col-resizer')) return
     const atom = atomOf(node)
     if (atom !== null) {
       chars.push(atom)
@@ -604,8 +605,9 @@ function pairDelimiters(text: string, scanned: Scan, loose: boolean): Pair[] {
     const script = ch === '^' || (ch === '~' && len === 1)
     const before = from > 0 ? text[from - 1] : ''
     const after = i < n ? text[i] : ''
-    const openOk = after !== '' && !/\s/.test(after) && !(ch === '_' && guard.test(after))
-    const closeOk = from > 0 && region[from - 1] === region[from] && !/\s/.test(before) && !(ch === '_' && guard.test(before))
+    // `_` / `__` 词内保护：开侧前紧贴词字符不许开（如 snake_case），闭侧后紧贴词字符不许闭
+    const openOk = after !== '' && !/\s/.test(after) && !(ch === '_' && before !== '' && guard.test(before))
+    const closeOk = from > 0 && region[from - 1] === region[from] && !/\s/.test(before) && !(ch === '_' && after !== '' && guard.test(after))
     const delim: Delim = { char: ch, from, len, region: region[from], openOk, closeOk, usedClose: 0, usedOpen: 0 }
     // 先尽量当闭侧：从左端起，一截一截地和最近的同型开侧配
     while (delim.closeOk && delim.len - delim.usedClose - delim.usedOpen > 0) {
@@ -924,7 +926,11 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
     }
     case 'html': {
       const tag = token.tag
-      if (!tag || tag.closing) break
+      if (!tag) break
+      if (tag.closing) {
+        if (mode === 'editable') parent.appendChild(document.createTextNode(text.slice(token.from, token.to)))
+        break
+      }
       if (token.inner) {
         const styleAttr = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag.attrs)
         const style = styleAttr ? cleanStyle(styleAttr[1] ?? styleAttr[2] ?? '') : ''
@@ -1276,6 +1282,8 @@ function extractEditableCellSource(cell: HTMLElement): string {
       autoCollapsed.add(id)
       continue
     }
+    // 空文字链接 `[](url)` 只要地址还在，绝不因文字为空而把整条链接清空
+    if (bodyEl.tagName === 'A') continue
     if (bodyEl.classList.contains('cm-md-math-source')) {
       // 公式节点本身就包着 open/code/close，只检查除开闭标记外的文本是否为空
       let hasBody = false
@@ -1299,6 +1307,7 @@ function extractEditableCellSource(cell: HTMLElement): string {
       return
     }
     if (!(node instanceof HTMLElement)) return
+    if (node.classList.contains('cm-md-col-resizer')) return
     if (node.dataset.mdSource !== undefined) {
       parts.push(node.dataset.mdSource)
       return
@@ -1326,7 +1335,7 @@ function extractEditableCellSource(cell: HTMLElement): string {
     }
   }
   walk(cell)
-  return parts.join('').trim()
+  return parts.join('').replace(/\r?\n/g, '<br>').trim()
 }
 
 /**
@@ -1335,7 +1344,8 @@ function extractEditableCellSource(cell: HTMLElement): string {
  */
 export function commitCellSource(cell: HTMLElement, source: string): string | null {
   if (cell.dataset.ctRevealed === '1') {
-    const next = extractEditableCellSource(cell)
+    let next = extractEditableCellSource(cell)
+    if (!source.includes('\u00A0')) next = next.replaceAll('\u00A0', ' ')
     return next !== source.trim() ? next : null
   }
   const now = extractCell(cell)

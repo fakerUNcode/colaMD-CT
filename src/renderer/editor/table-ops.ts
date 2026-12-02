@@ -91,7 +91,7 @@ export function parseTableModel(source: string): TableModel | null {
 }
 
 function escapeCell(text: string): string {
-  return text.replaceAll('|', '\\|')
+  return text.replace(/\r?\n/g, '<br>').replaceAll('|', '\\|')
 }
 
 /** 网格 → 源码块：竖线对齐，空行距随最宽单元格走。 */
@@ -246,7 +246,7 @@ function applyModel(view: EditorView, range: TableRange, model: TableModel, curs
   view.dispatch({
     changes: { from: range.from, to: range.to, insert: text },
     selection: { anchor: cursorAt },
-    scrollIntoView: true,
+    scrollIntoView: !caretOutside,
     userEvent: 'input',
   })
   return true
@@ -491,6 +491,7 @@ function displayOffsetAtPoint(td: HTMLElement, point: Range): number {
       return
     }
     if (!(node instanceof Element)) return
+    if (node.classList.contains('cm-md-col-resizer')) return
     if (
       node.tagName === 'IMG'
       || node.tagName === 'BR'
@@ -513,24 +514,36 @@ function displayOffsetAtPoint(td: HTMLElement, point: Range): number {
   return count
 }
 
-/** 在显形编辑态格子里按源码字符偏移落光标。 */
+/** 在显形编辑态格子里按源码字符偏移落光标（尽量落在正文文本节点内，不卡进 .cm-md-marker 尾部）。 */
 function placeCaretAtSourceOffset(td: HTMLElement, targetOffset: number): boolean {
   let acc = 0
   let targetRange: Range | null = null
+  let fallbackRange: Range | null = null
+  const inMarker = (node: Node): boolean =>
+    node.parentElement !== null && node.parentElement.closest('.cm-md-marker') !== null
   const walk = (node: Node): void => {
     if (targetRange) return
     if (node.nodeType === Node.TEXT_NODE) {
       const len = (node as CharacterData).data.length
       if (acc + len >= targetOffset) {
+        const offset = Math.max(0, Math.min(len, targetOffset - acc))
         const range = document.createRange()
-        range.setStart(node, Math.max(0, Math.min(len, targetOffset - acc)))
+        range.setStart(node, offset)
         range.collapse(true)
+        // 若恰好落在 .cm-md-marker 尾部（如点击 **加粗** 首个字或闭侧 ** 之后的字），
+        // 先记作兜底并继续往后找紧邻正文节点开头，避免新打的字落进灰色标记 span 内
+        if (offset === len && inMarker(node)) {
+          fallbackRange = range
+          acc += len
+          return
+        }
         targetRange = range
         return
       }
       acc += len
       return
     }
+    if (node instanceof HTMLElement && node.classList.contains('cm-md-col-resizer')) return
     if (node instanceof HTMLElement && node.dataset.mdSource !== undefined) {
       const len = node.dataset.mdSource.length
       if (acc + len >= targetOffset && node.parentNode) {
@@ -550,10 +563,11 @@ function placeCaretAtSourceOffset(td: HTMLElement, targetOffset: number): boolea
     }
   }
   walk(td)
-  if (!targetRange) return false
+  const finalRange = targetRange ?? fallbackRange
+  if (!finalRange) return false
   const sel = window.getSelection()
   sel?.removeAllRanges()
-  sel?.addRange(targetRange)
+  sel?.addRange(finalRange)
   return true
 }
 
@@ -586,7 +600,9 @@ function focusCell(view: EditorView, table: HTMLTableElement, row: number, col: 
     : null
   const cellSource = model?.rows[row]?.[col]
   if (cellSource !== undefined) {
+    const resizer = td.querySelector(':scope > .cm-md-col-resizer')
     renderCellEditable(td, cellSource, base, inlineMath, looseEmphasis)
+    if (resizer) td.appendChild(resizer)
   }
 
   cellEdit = {
@@ -621,10 +637,16 @@ function focusCell(view: EditorView, table: HTMLTableElement, row: number, col: 
       return
     }
   }
-  // 默认光标放末尾（Tab/Enter 顺延的手感）
+  // 默认光标放末尾（Tab/Enter 顺延的手感；表头格需落在列宽拖拽把手之前）
   const range = document.createRange()
-  range.selectNodeContents(td)
-  range.collapse(false)
+  const resizerTail = td.querySelector(':scope > .cm-md-col-resizer')
+  if (resizerTail) {
+    range.setStartBefore(resizerTail)
+    range.collapse(true)
+  } else {
+    range.selectNodeContents(td)
+    range.collapse(false)
+  }
   sel?.removeAllRanges()
   sel?.addRange(range)
 }
@@ -654,8 +676,10 @@ export function commitCellEdit(next: { row: number; col: number } | null): void 
     }
     if (wasRevealed) {
       // 未改动任何字符：原地恢复干净的渲染态 DOM（收起显形的 Markdown 标记），不派发任何事务
+      const resizer = edit.td.querySelector(':scope > .cm-md-col-resizer')
       edit.td.replaceChildren()
       renderCell(edit.td, before, edit.base, edit.inlineMath, edit.looseEmphasis)
+      if (resizer) edit.td.appendChild(resizer)
     }
   } else {
     delete edit.td.dataset.ctRevealed
@@ -988,6 +1012,7 @@ export function attachColumnResize(table: HTMLTableElement, source: string): voi
   headerCells.forEach((th, index) => {
     const handle = document.createElement('div')
     handle.className = 'cm-md-col-resizer'
+    handle.contentEditable = 'false'
     handle.dataset.col = String(index)
     th.appendChild(handle)
   })
