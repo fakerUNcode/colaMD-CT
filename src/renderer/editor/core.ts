@@ -211,6 +211,8 @@ export function createEditorCore(parent: HTMLElement, options: EditorOptions = {
         ? EditorState.create({ doc: text, selection: { anchor: bodyStart(text) }, extensions: extension })
         : view.state.update({ changes: { from: 0, to: view.state.doc.length, insert: text } }).state
       view.setState(next)
+      // 重建 state 会重置 editorFocusField，若编辑器当前已有焦点必须立即同步回去，否则光标披露失效
+      if (clearHistory && view.hasFocus) view.dispatch({ effects: setEditorFocus.of(true) })
     },
 
     appendText(text: string): void {

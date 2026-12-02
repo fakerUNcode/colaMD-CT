@@ -176,13 +176,52 @@ try {
   await editCell(2, 0, `(cell) => { cell.insertBefore(document.createTextNode('p'), cell.firstChild) }`)
   await expectLine('T14 斜体之前补 p（落在开侧 * 之前）', 3, 'p*斜体*后文zw | 尾 | [链d接](https://a.b)')
 
-  // T15：公式格 / 链接格 / 高亮格点进点出不变
+  // T15：公式格 / 链接格 / 高亮格 / 表头点进点出不变，且表头列宽拖拽把手不丢失
   const before15 = await doc()
   await clickCell(0, 1)
   await clickCell(2, 2)
   await clickCell(0, 0)
+  await clickCell(1, 1)
   await sleep(300)
   report.check('T15 高亮格 / 链接格 / 表头点进点出，源码不变', (await doc()) === before15, JSON.stringify(await doc()))
+  const resizerCount = await ev(`document.querySelectorAll('.cm-md-table-widget thead th .cm-md-col-resizer').length`)
+  report.check('T16 点击表头进出编辑后，列宽拖拽把手全部保留', resizerCount === 3, `count=${resizerCount}`)
+
+  // T17：空文字链接与孤立 HTML 闭标签点进点出不丢源码
+  const edgeTable = [
+    '| 链接 | 孤立标签 | 加粗 |',
+    '| --- | --- | --- |',
+    '| [](https://example.com) | foo</span>bar | **加粗**后 |',
+    '',
+  ].join('\n')
+  await setDoc(edgeTable)
+  await sleep(400)
+  await clickCell(1, 0)
+  await clickCell(1, 1)
+  await clickCell(1, 2)
+  await clickCell(0, 0)
+  await sleep(300)
+  report.check('T17 空文字链接 [](url) 与孤立闭标签 foo</span>bar 点进点出不丢字节', (await doc()) === edgeTable, JSON.stringify(await doc()))
+
+  // T18：点击 **加粗** 开头，光标落进 strong 而不是 .cm-md-marker 内部
+  const strongStartPt = await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tr')[1].children[2];
+    const strong = td.querySelector('strong');
+    const r = strong.getBoundingClientRect();
+    return { x: r.left + 2, y: r.top + r.height / 2 };
+  })()`)
+  await click(strongStartPt.x, strongStartPt.y)
+  await sleep(250)
+  const caretTarget = await ev(`(() => {
+    const sel = window.getSelection();
+    const anchor = sel && sel.anchorNode;
+    const parent = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement);
+    return {
+      inMarker: !!(parent && parent.closest('.cm-md-marker')),
+      tag: parent ? parent.tagName : '',
+    };
+  })()`)
+  report.check('T18 点击表格内 **加粗** 首字，光标落进正文元素而不卡进 .cm-md-marker', !caretTarget.inMarker, JSON.stringify(caretTarget))
 
   console.log('二、单元格行内渲染')
   // 源码 → 期望的结构（[公式] [图] [换行] [HTML] 是不可拆的显示单元）
@@ -196,6 +235,7 @@ try {
     ['a~~b~~c', 'a<s>b</s>c'],
     ['x==y==z', 'x<mark>y</mark>z'],
     ['__加粗__', '<strong>加粗</strong>'],
+    ['__bold__ and _italic_', '<strong>bold</strong> and <em>italic</em>'],
     ['snake_case_name', 'snake_case_name'],
     ['前_斜_后', '前<em>斜</em>后'],
     ['<u>下划线</u>与H<sub>2</sub>O', '<u>下划线</u>与H<sub>2</sub>O'],
