@@ -21,10 +21,13 @@ export const FONT_SIZE_MIN = 10
 export const FONT_SIZE_MAX = 40
 export const FONT_SIZE_STEP = 1
 
-// 字重刻度 100–900、步进 50：兼顾传统多字重字体与可变字体（Variable Font）。
-export const FONT_WEIGHT_MIN = 100
-export const FONT_WEIGHT_MAX = 900
-export const FONT_WEIGHT_STEP = 50
+// 合法正文字重档位（300 细体 / 400 常规 / 500 中等）：
+// 与内置霞鹜文楷三档静态字重（Light / Regular / Medium）一一对应，
+// 并确保标题与 **加粗**（600–800）始终清晰区分于普通正文，不会因正文过粗而失去加粗对比。
+export const VALID_FONT_WEIGHTS = [300, 400, 500] as const
+export const FONT_WEIGHT_MIN = 300
+export const FONT_WEIGHT_MAX = 500
+export const FONT_WEIGHT_STEP = 100
 
 /** 应用内置的开源字体（经 themes/fonts.css @font-face 加载，在字体选择器中置顶展示）。 */
 export const BUNDLED_FONTS = [
@@ -53,10 +56,10 @@ export function normalizeFontSize(size: unknown): number {
 }
 
 export function normalizeFontWeight(weight: unknown): number {
-  if (typeof weight !== 'number' || !Number.isFinite(weight)) return 0
-  if (weight < FONT_WEIGHT_MIN || weight > FONT_WEIGHT_MAX) return 0
-  const snapped = Math.round(weight / FONT_WEIGHT_STEP) * FONT_WEIGHT_STEP
-  return Math.min(FONT_WEIGHT_MAX, Math.max(FONT_WEIGHT_MIN, snapped))
+  if (typeof weight !== 'number' || !Number.isFinite(weight) || weight <= 0) return 0
+  if (weight <= 350) return 300
+  if (weight <= 450) return 400
+  return 500
 }
 
 export function normalizeEditorFontPrefs(prefs: Partial<EditorFontPrefs> | null | undefined): EditorFontPrefs {
@@ -75,11 +78,11 @@ export function hasAnyEditorFontPref(prefs: Partial<EditorFontPrefs> | null | un
 }
 
 export function computeHeadingFontWeight(baseWeight: number): number {
-  return Math.min(FONT_WEIGHT_MAX, baseWeight + 200)
+  return Math.min(700, Math.max(500, baseWeight + 200))
 }
 
 export function computeStrongFontWeight(baseWeight: number): number {
-  return Math.min(FONT_WEIGHT_MAX, baseWeight + 300)
+  return Math.min(800, Math.max(700, baseWeight + 300))
 }
 
 export function formatFontWeightLabel(weight: number, zh: boolean): string {
@@ -219,8 +222,8 @@ export function showFontSettingsModal(): void {
     size: zh ? '字体大小' : 'Font size',
     weight: zh ? '字体粗细' : 'Font weight',
     weightHint: zh
-      ? '刻度 100–900（步进 50），可变字体支持精细调节；实际档位取决于当前字体。'
-      : 'Scale 100–900 (step 50) for variable fonts; visible steps depend on the active font.',
+      ? '仅保留 300 细体 / 400 常规 / 500 中等三档合法正文字重，确保标题与加粗始终清晰醒目。'
+      : 'Restricted to valid body weights (300 Light / 400 Regular / 500 Medium) so headings and bold stay distinct.',
     applyToUi: zh ? '同步应用到界面文字（顶栏、文件面板等）' : 'Also apply to UI text (titlebar, file panel, etc.)',
     defaultTag: zh ? '默认' : 'Default',
     bundledTag: zh ? '内置' : 'Built-in',
@@ -364,7 +367,7 @@ export function showFontSettingsModal(): void {
   sizeHead.append(sizeLabel, sizeValue)
   sizeBlock.append(sizeHead, sizeSlider)
 
-  // 字重滑块
+  // 合法字重选择（默认 / 300 细体 / 400 常规 / 500 中等）
   const weightBlock = document.createElement('div')
   weightBlock.className = 'colamd-slider-row'
   const weightHead = document.createElement('div')
@@ -372,20 +375,24 @@ export function showFontSettingsModal(): void {
   const weightLabel = document.createElement('label')
   weightLabel.className = 'font-modal-label'
   weightLabel.textContent = t.weight
-  const weightValue = document.createElement('span')
-  weightValue.className = 'colamd-slider-value'
-  const weightSlider = document.createElement('input')
-  weightSlider.type = 'range'
-  weightSlider.className = 'colamd-slider'
-  weightSlider.min = String(FONT_WEIGHT_MIN)
-  weightSlider.max = String(FONT_WEIGHT_MAX)
-  weightSlider.step = String(FONT_WEIGHT_STEP)
-  weightSlider.value = String(customWeight || fallbackWeight)
+  const weightSelect = document.createElement('select')
+  weightSelect.className = 'colamd-pref-select'
+  const weightOptions: [string, string][] = [
+    ['0', `${t.defaultTag} (${formatFontWeightLabel(DEFAULT_FONT_WEIGHT, zh)})`],
+    ...VALID_FONT_WEIGHTS.map((w): [string, string] => [String(w), formatFontWeightLabel(w, zh)]),
+  ]
+  for (const [val, label] of weightOptions) {
+    const opt = document.createElement('option')
+    opt.value = val
+    opt.textContent = label
+    weightSelect.appendChild(opt)
+  }
+  weightSelect.value = String(customWeight)
   const weightHint = document.createElement('div')
   weightHint.className = 'colamd-pref-hint'
   weightHint.textContent = t.weightHint
-  weightHead.append(weightLabel, weightValue)
-  weightBlock.append(weightHead, weightSlider, weightHint)
+  weightHead.append(weightLabel, weightSelect)
+  weightBlock.append(weightHead, weightHint)
 
   // 界面文字同步勾选框
   const uiScopeLabel = document.createElement('label')
@@ -411,9 +418,7 @@ export function showFontSettingsModal(): void {
     const activeWeight = customWeight || fallbackWeight
 
     sizeValue.textContent = customSize ? `${customSize}px` : `${t.defaultTag} (${fallbackSize}px)`
-    weightValue.textContent = customWeight
-      ? formatFontWeightLabel(customWeight, zh)
-      : `${t.defaultTag} (${formatFontWeightLabel(fallbackWeight, zh)})`
+    weightSelect.value = String(customWeight)
 
     preview.style.fontFamily = family || 'inherit'
     preview.style.fontSize = `${activeSize}px`
@@ -427,8 +432,8 @@ export function showFontSettingsModal(): void {
     customSize = normalizeFontSize(Number(sizeSlider.value))
     updatePreview()
   })
-  weightSlider.addEventListener('input', () => {
-    customWeight = normalizeFontWeight(Number(weightSlider.value))
+  weightSelect.addEventListener('change', () => {
+    customWeight = normalizeFontWeight(Number(weightSelect.value))
     updatePreview()
   })
   uiScopeInput.addEventListener('change', () => {

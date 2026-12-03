@@ -23,7 +23,7 @@
  */
 
 :root {
-  --font-mono: 'SF Mono', 'Fira Code', Menlo, Consolas, monospace;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', 'Fira Code', Menlo, Consolas, 'LXGW WenKai', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;
 }
 
 /* ======= 容器与阅读列宽 ======= */
@@ -150,9 +150,10 @@
   color: var(--text-muted);
 }
 
-/* `==高亮==`：底色跟主题走。 */
+/* `==高亮==`：底色跟主题走；显式继承文字色，防止表格 <mark> 在深色主题下落回浏览器默认黑字。 */
 .cm-content .cm-md-highlight {
   background: var(--highlight-bg, #fff3bf);
+  color: inherit;
   border-radius: 3px;
   padding: 0 0.15em;
 }
@@ -352,6 +353,61 @@
 
 .cm-content .cm-md-table-widget .cm-md-marker {
   color: var(--text-muted);
+  font-weight: 400;
+  font-style: normal;
+}
+
+/* 表格单元格内的语义行内标签（由 cell-inline.ts 产出）与正文 .cm-md-* 样式完全对齐 */
+.cm-content .cm-md-table-widget strong,
+.cm-content .cm-md-table-widget b {
+  font-weight: 700;
+}
+
+.cm-content .cm-md-table-widget em,
+.cm-content .cm-md-table-widget i {
+  font-style: italic;
+}
+
+.cm-content .cm-md-table-widget s,
+.cm-content .cm-md-table-widget del {
+  text-decoration: line-through;
+}
+
+.cm-content .cm-md-table-widget code {
+  background: var(--code-bg);
+  border-radius: 3px;
+  padding: 2px 6px;
+  font-size: 0.875em;
+  font-family: var(--font-mono);
+}
+
+.cm-content .cm-md-table-widget a {
+  color: var(--link-color);
+  text-decoration: none;
+}
+
+.cm-content .cm-md-table-widget a:hover {
+  text-decoration: underline;
+}
+
+.cm-content .cm-md-table-widget mark {
+  background: var(--highlight-bg, #fff3bf);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 0.15em;
+}
+
+.cm-content .cm-md-table-widget kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--border-color);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--text-color);
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  line-height: 1.5;
 }
 
 .cm-content .cm-md-table-widget .cm-md-math-source {
@@ -765,37 +821,59 @@ body.exporting .cm-content .cm-md-frontmatter {
 
 /* ======= 各主题的差别 ======= */
 
-/* 正文字体与行高 */
+/* 正文字体与行高：全主题统一内置霞鹜文楷（LXGW WenKai），各主题保留自身行高与节奏 */
 body.theme-elegant .cm-content {
-  font-family: 'LXGW WenKai', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', Georgia, serif;
+  font-family: var(--font-body);
   line-height: 1.9;
 }
 
 body.theme-sepia .cm-content {
-  font-family: 'Literata', 'Charter', 'Source Serif 4', Georgia, 'LXGW WenKai', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', serif;
+  font-family: var(--font-body);
   line-height: 1.85;
 }
 
 body.theme-writer .cm-content {
-  font-family: 'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, 'PingFang SC', 'Noto Sans SC', monospace;
+  font-family: var(--font-body);
   font-size: 15px;
   line-height: 1.8;
 }
 
 /* 加粗的颜色 */
 
-/* 行内代码的字色 */
-body.theme-elegant .cm-content .cm-md-inlinecode { color: #c44b2b; }
-body.theme-sepia .cm-content .cm-md-inlinecode { color: #7a5a33; }
-body.theme-notion .cm-content .cm-md-inlinecode { color: #eb5757; background: #f7f6f3; }
-body.theme-bear .cm-content .cm-md-inlinecode { color: #d43d2a; }
-body.theme-solarized-dark .cm-content .cm-md-inlinecode { color: #2aa198; }
-body.theme-nord .cm-content .cm-md-inlinecode { color: #88c0d0; }
-body.theme-gruvbox .cm-content .cm-md-inlinecode { color: #b8bb26; }
-body.theme-dracula .cm-content .cm-md-inlinecode { color: #8be9fd; }
-body.theme-dark .cm-content .cm-md-inlinecode { color: #ff7b72; }
-body.theme-midnight .cm-content .cm-md-inlinecode { color: #e5786d; }
-body.theme-writer .cm-content .cm-md-inlinecode { color: #3b6ec4; }
+/* 行内代码的字色（正文行内代码、表格单元格 <code>、行内 HTML <code> 统一跟随主题） */
+body.theme-elegant .cm-content .cm-md-inlinecode,
+body.theme-elegant .cm-content .cm-md-table-widget code,
+body.theme-elegant .cm-content .cm-md-html-code { color: #c44b2b; }
+body.theme-sepia .cm-content .cm-md-inlinecode,
+body.theme-sepia .cm-content .cm-md-table-widget code,
+body.theme-sepia .cm-content .cm-md-html-code { color: #7a5a33; }
+body.theme-notion .cm-content .cm-md-inlinecode,
+body.theme-notion .cm-content .cm-md-table-widget code,
+body.theme-notion .cm-content .cm-md-html-code { color: #eb5757; background: #f7f6f3; }
+body.theme-bear .cm-content .cm-md-inlinecode,
+body.theme-bear .cm-content .cm-md-table-widget code,
+body.theme-bear .cm-content .cm-md-html-code { color: #d43d2a; }
+body.theme-solarized-dark .cm-content .cm-md-inlinecode,
+body.theme-solarized-dark .cm-content .cm-md-table-widget code,
+body.theme-solarized-dark .cm-content .cm-md-html-code { color: #2aa198; }
+body.theme-nord .cm-content .cm-md-inlinecode,
+body.theme-nord .cm-content .cm-md-table-widget code,
+body.theme-nord .cm-content .cm-md-html-code { color: #88c0d0; }
+body.theme-gruvbox .cm-content .cm-md-inlinecode,
+body.theme-gruvbox .cm-content .cm-md-table-widget code,
+body.theme-gruvbox .cm-content .cm-md-html-code { color: #b8bb26; }
+body.theme-dracula .cm-content .cm-md-inlinecode,
+body.theme-dracula .cm-content .cm-md-table-widget code,
+body.theme-dracula .cm-content .cm-md-html-code { color: #8be9fd; }
+body.theme-dark .cm-content .cm-md-inlinecode,
+body.theme-dark .cm-content .cm-md-table-widget code,
+body.theme-dark .cm-content .cm-md-html-code { color: #ff7b72; }
+body.theme-midnight .cm-content .cm-md-inlinecode,
+body.theme-midnight .cm-content .cm-md-table-widget code,
+body.theme-midnight .cm-content .cm-md-html-code { color: #e5786d; }
+body.theme-writer .cm-content .cm-md-inlinecode,
+body.theme-writer .cm-content .cm-md-table-widget code,
+body.theme-writer .cm-content .cm-md-html-code { color: #3b6ec4; }
 
 /* 标题的颜色 */
 body.theme-solarized-dark .cm-content .cm-md-atxheading1,
@@ -957,6 +1035,7 @@ body.theme-notion .cm-content .cm-md-url {
 
 .cm-content .cm-md-html-mark {
   background: var(--highlight-bg, #fff3bf);
+  color: inherit;
   border-radius: 3px;
   padding: 0 0.15em;
 }

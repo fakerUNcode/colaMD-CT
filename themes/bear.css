@@ -20,7 +20,9 @@
   --highlight-bg: #ffe9a8;
 }
 
-#editor .cm-content .cm-md-inlinecode {
+#editor .cm-content .cm-md-inlinecode,
+#editor .cm-content .cm-md-table-widget code,
+#editor .cm-content .cm-md-html-code {
   color: #d43d2a;
 }
 

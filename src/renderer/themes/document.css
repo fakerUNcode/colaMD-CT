@@ -59,7 +59,7 @@
 .colamd-document s { text-decoration: line-through; }
 
 .colamd-document mark {
-  background: color-mix(in srgb, var(--link-color) 22%, transparent);
+  background: var(--highlight-bg, #fff3bf);
   color: inherit;
   padding: 0 2px;
   border-radius: 3px;
@@ -161,4 +161,22 @@
 .colamd-document sup {
   font-size: 0.75em;
   vertical-align: super;
+}
+
+.colamd-document sub {
+  font-size: 0.75em;
+  vertical-align: sub;
+}
+
+.colamd-document kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--border-color);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--text-color);
+  font-family: var(--font-mono, Menlo, Monaco, monospace);
+  font-size: 0.8em;
+  line-height: 1.5;
 }

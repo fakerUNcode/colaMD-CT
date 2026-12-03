@@ -36,7 +36,9 @@
   font-weight: 700;
 }
 
-#editor .cm-content .cm-md-inlinecode {
+#editor .cm-content .cm-md-inlinecode,
+#editor .cm-content .cm-md-table-widget code,
+#editor .cm-content .cm-md-html-code {
   color: #eb5757;
   background: #f7f6f3;
 }

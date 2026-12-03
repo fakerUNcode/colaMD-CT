@@ -7,9 +7,16 @@
 html, body {
   height: 100%;
   overflow: hidden;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans', Helvetica, Arial, sans-serif;
+  font-family: var(--font-body);
   background: var(--bg-color);
   color: var(--text-color);
+}
+
+/* 所有内置主题默认统一采用内置霞鹜文楷（LXGW WenKai）阅读字体，快捷键与等宽输入保留等宽字体。 */
+button:not(.colamd-pref-key-binding):not(.colamd-menu-hint),
+input,
+select {
+  font-family: var(--font-body);
 }
 
 :root {
@@ -915,6 +922,18 @@ body.panel-resizing {
   white-space: nowrap;
 }
 
+#outline-list button .outline-entry-label strong {
+  font-weight: 700;
+}
+
+#outline-list button .outline-entry-label em {
+  font-style: italic;
+}
+
+#outline-list button .outline-entry-label s {
+  text-decoration: line-through;
+}
+
 #outline-list button .outline-entry-label code {
   font-family: var(--font-mono, monospace);
   font-size: 0.9em;
@@ -1048,6 +1067,8 @@ body.panel-resizing {
   --table-header-bg: #f6f8fa;
   --selection-bg: rgba(9, 105, 218, 0.15);
   --highlight-bg: #fff3bf;
+  --font-body: 'LXGW WenKai', 'Literata', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', 'Fira Code', Menlo, Consolas, 'LXGW WenKai', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;
 }
 
 body.theme-dark {
@@ -1561,7 +1582,9 @@ body.has-custom-font-weight #editor .cm-content {
 /* 自定义正文字重时，标题与加粗按基准字重自动抬升，避免正文调粗后失去层次对比。 */
 body.has-custom-font-weight #editor .cm-content .cm-md-atxheading1,
 body.has-custom-font-weight #editor .cm-content .cm-md-strong,
-body.has-custom-font-weight #editor .cm-content .cm-md-html-b {
+body.has-custom-font-weight #editor .cm-content .cm-md-html-b,
+body.has-custom-font-weight #editor .cm-content .cm-md-table-widget strong,
+body.has-custom-font-weight #editor .cm-content .cm-md-table-widget b {
   font-weight: var(--editor-font-weight-strong, 700) !important;
 }
 
@@ -1616,6 +1639,10 @@ body.has-custom-ui-font.has-custom-font-weight #outline-list button,
 body.has-custom-ui-font.has-custom-font-weight .colamd-menu-item,
 body.has-custom-ui-font.has-custom-font-weight .font-modal-list-item {
   font-weight: var(--editor-font-weight, 400);
+}
+
+body.has-custom-ui-font.has-custom-font-weight #outline-list button strong {
+  font-weight: var(--editor-font-weight-strong, 700);
 }
 
 body.has-custom-ui-font.has-custom-font-weight #file-list button.directory,
