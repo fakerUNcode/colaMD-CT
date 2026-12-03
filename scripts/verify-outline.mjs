@@ -142,6 +142,26 @@ try {
   const { answer: answerAfterEdit, valid: validAfterEdit } = JSON.parse(await truth())
   report.check('改文档后再滚，高亮仍对得上', !validAfterEdit || afterEdit === answerAfterEdit, `高亮第 ${afterEdit + 1} 条，真实在第 ${answerAfterEdit + 1} 条`)
 
+  // 列表/引用容器内嵌 ATX 标题（1. ## / - ### / > ##）同步进入大纲，且引用内代码块的 # 注释不误入大纲
+  const nestedOutlineDoc = [
+    '1. ## 高级语言程序员（如C、Java开发者）',
+    '- ### 无序列表三级标题',
+    '> ## 引用内二级标题',
+    '> ```python',
+    '> # 代码块注释不是标题',
+    '> ```',
+    '    ## 四空格缩进代码不是标题',
+  ].join('\n')
+  await setDoc(nestedOutlineDoc)
+  await sleep(500)
+  const nestedTitles = JSON.parse(await ev(`JSON.stringify([...document.querySelectorAll('#outline-list button')].map((b) => b.textContent?.trim()))`))
+  report.check('大纲正确识别 1. ## / - ### / > ## 容器内标题，并过滤引用内代码块注释与缩进代码',
+    nestedTitles.length === 3
+    && nestedTitles[0] === '高级语言程序员（如C、Java开发者）'
+    && nestedTitles[1] === '无序列表三级标题'
+    && nestedTitles[2] === '引用内二级标题',
+    JSON.stringify(nestedTitles))
+
   const errors = JSON.parse(await ev(`JSON.stringify(window.__verifyErrors ?? [])`))
   report.check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))
 } finally {

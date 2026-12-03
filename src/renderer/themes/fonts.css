@@ -1,5 +1,7 @@
 /* 内置开源字体（SIL OFL 1.1），离线可用、Windows / macOS / Linux 渲染一致。
- * - LXGW WenKai（霞鹜文楷 v1.530 完整字库）：Light / Regular / Medium
+ * - LXGW WenKai（霞鹜文楷 v1.530 完整字库）：静态三字重 Light(300) / Regular(400) / Medium(500)
+ *   注意：静态字体必须声明精确单字重，绝不可写成 500 900 区间——否则 Chromium / DirectWrite /
+ *   CoreText 会认为字体原生提供 700/800/900 粗体而禁用合成粗体，导致中文 **加粗** 锁死在 500 Medium。
  * - Literata（v3.103 可变字体）：200–900 连续字重（正体 + 斜体）
  * - JetBrains Mono（v2.304 可变字体）：100–800 连续字重（正体 + 斜体）
  */
@@ -7,7 +9,7 @@
 @font-face {
   font-family: 'LXGW WenKai';
   src: url('../assets/fonts/LXGWWenKai-Light.woff2') format('woff2');
-  font-weight: 100 350;
+  font-weight: 300;
   font-style: normal;
   font-display: swap;
 }
@@ -15,7 +17,7 @@
 @font-face {
   font-family: 'LXGW WenKai';
   src: url('../assets/fonts/LXGWWenKai-Regular.woff2') format('woff2');
-  font-weight: 400 450;
+  font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
@@ -23,7 +25,7 @@
 @font-face {
   font-family: 'LXGW WenKai';
   src: url('../assets/fonts/LXGWWenKai-Medium.woff2') format('woff2');
-  font-weight: 500 900;
+  font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
