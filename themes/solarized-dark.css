@@ -26,6 +26,8 @@
   color: #93a1a1;
 }
 
-#editor .cm-content .cm-md-inlinecode {
+#editor .cm-content .cm-md-inlinecode,
+#editor .cm-content .cm-md-table-widget code,
+#editor .cm-content .cm-md-html-code {
   color: #2aa198;
 }

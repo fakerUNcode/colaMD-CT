@@ -37,7 +37,7 @@
 
 /* 正文字体与行高。不写就用主题默认的那套。 */
 #editor .cm-content {
-  font-family: Georgia, 'Songti SC', serif;
+  font-family: 'LXGW WenKai', Georgia, 'Songti SC', serif;
   line-height: 1.85;
 }
 
@@ -48,7 +48,9 @@
 }
 
 /* 加粗只用字重，不给颜色：文字颜色越少越干净。想改的是行内代码的颜色，往下一条。 */
-#editor .cm-content .cm-md-inlinecode {
+#editor .cm-content .cm-md-inlinecode,
+#editor .cm-content .cm-md-table-widget code,
+#editor .cm-content .cm-md-html-code {
   color: #b0543a;
 }
 

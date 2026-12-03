@@ -27,7 +27,9 @@
   line-height: 1.9;
 }
 
-#editor .cm-content .cm-md-inlinecode {
+#editor .cm-content .cm-md-inlinecode,
+#editor .cm-content .cm-md-table-widget code,
+#editor .cm-content .cm-md-html-code {
   color: #c44b2b;
 }
 

@@ -17,12 +17,9 @@ import {
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   FONT_SIZE_STEP,
-  FONT_WEIGHT_MAX,
-  FONT_WEIGHT_MIN,
-  FONT_WEIGHT_STEP,
+  VALID_FONT_WEIGHTS,
   formatFontWeightLabel,
   getEffectiveEditorFontSize,
-  getEffectiveEditorFontWeight,
   loadSavedEditorFont,
   resetEditorTypography,
   showFontSettingsModal,
@@ -70,8 +67,8 @@ export async function showPreferences(): Promise<void> {
     fontSize: zh ? '字体大小' : 'Font size',
     fontWeight: zh ? '字体粗细' : 'Font weight',
     fontWeightHint: zh
-      ? '刻度 100–900（步进 50），可变字体支持精细调节；实际可见档位取决于当前字体。'
-      : 'Scale 100–900 (step 50) for variable fonts; visible steps depend on the active font.',
+      ? '仅保留 300 细体 / 400 常规 / 500 中等三档合法正文字重，确保标题与加粗始终清晰醒目。'
+      : 'Restricted to valid body weights (300 Light / 400 Regular / 500 Medium) so headings and bold stay distinct.',
     applyFontToUi: zh ? '同步应用到界面文字' : 'Also apply to UI text',
     applyFontToUiHint: zh
       ? '勾选后连带顶栏标签、文件面板、大纲等界面文字一起调整；不勾选则只调编辑器正文与源码区。'
@@ -286,26 +283,19 @@ export async function showPreferences(): Promise<void> {
     sizeRow.append(sizeHead, sizeSlider)
     typoBody.appendChild(sizeRow)
 
-    const weightRow = document.createElement('div')
-    weightRow.className = 'colamd-slider-row'
-    const weightHead = document.createElement('div')
-    weightHead.className = 'colamd-slider-head'
-    const weightLabel = document.createElement('label')
-    weightLabel.textContent = t.fontWeight
-    const weightValue = document.createElement('span')
-    weightValue.className = 'colamd-slider-value'
-    const weightSlider = document.createElement('input')
-    weightSlider.type = 'range'
-    weightSlider.className = 'colamd-slider'
-    weightSlider.min = String(FONT_WEIGHT_MIN)
-    weightSlider.max = String(FONT_WEIGHT_MAX)
-    weightSlider.step = String(FONT_WEIGHT_STEP)
+    const weightRow = rowOf(typoBody, t.fontWeight)
+    const weightSel = selectOf(
+      [
+        ['0', `${t.defaultTag} (${formatFontWeightLabel(400, zh)})`],
+        ...VALID_FONT_WEIGHTS.map((w): [string, string] => [String(w), formatFontWeightLabel(w, zh)]),
+      ],
+      '0',
+    )
+    weightRow.appendChild(weightSel)
     const weightHint = document.createElement('div')
     weightHint.className = 'colamd-pref-hint'
     weightHint.textContent = t.fontWeightHint
-    weightHead.append(weightLabel, weightValue)
-    weightRow.append(weightHead, weightSlider, weightHint)
-    typoBody.appendChild(weightRow)
+    typoBody.appendChild(weightHint)
 
     const uiScopeRow = document.createElement('label')
     uiScopeRow.className = 'colamd-pref-toggle'
@@ -340,17 +330,14 @@ export async function showPreferences(): Promise<void> {
     const syncTypographyControls = (): void => {
       const saved = loadSavedEditorFont()
       const effSize = getEffectiveEditorFontSize()
-      const effWeight = getEffectiveEditorFontWeight()
       const hasCustomSize = Boolean(saved?.size)
-      const hasCustomWeight = Boolean(saved?.weight)
+      const savedWeight = saved?.weight ?? 0
+      const hasCustomWeight = Boolean(savedWeight)
       const hasApplyToUi = Boolean(saved?.applyToUi)
 
       sizeSlider.value = String(effSize)
       sizeValue.textContent = hasCustomSize ? `${effSize}px` : `${t.defaultTag} (${effSize}px)`
-      weightSlider.value = String(effWeight)
-      weightValue.textContent = hasCustomWeight
-        ? formatFontWeightLabel(effWeight, zh)
-        : `${t.defaultTag} (${formatFontWeightLabel(effWeight, zh)})`
+      weightSel.value = String(savedWeight)
       uiScopeBox.checked = hasApplyToUi
       resetTypoBtn.disabled = !hasCustomSize && !hasCustomWeight && !hasApplyToUi
     }
@@ -359,8 +346,8 @@ export async function showPreferences(): Promise<void> {
     sizeSlider.addEventListener('input', () => {
       updateEditorFontPrefs({ size: Number(sizeSlider.value) })
     })
-    weightSlider.addEventListener('input', () => {
-      updateEditorFontPrefs({ weight: Number(weightSlider.value) })
+    weightSel.addEventListener('change', () => {
+      updateEditorFontPrefs({ weight: Number(weightSel.value) })
     })
     uiScopeBox.addEventListener('change', () => {
       updateEditorFontPrefs({ applyToUi: uiScopeBox.checked })

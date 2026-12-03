@@ -311,6 +311,89 @@ try {
     ink.ratio800vs500 >= 1.35,
     JSON.stringify(ink))
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 五、v2.8.0 全 12 主题霞鹜文楷统一 + 表格内代码/链接/高亮/加粗渲染一致 + 合法字重控件
+  // ═══════════════════════════════════════════════════════════════════════════
+  console.log('五、v2.8.0 全主题渲染一致性与合法字重设置校验')
+  const parityDoc = [
+    '正文：**粗体** `inlineCode` [链接](https://a.b) ==高亮== <code>htmlCode</code>',
+    '',
+    '| 格式 | 示例 |',
+    '| --- | --- |',
+    '| 全语法 | **表粗体** `tableCode` [表链接](https://a.b) ==表高亮== <code>表HTML代码</code> |',
+    '',
+    '结尾',
+  ].join('\n')
+  await setDoc(parityDoc)
+  await select(parityDoc.length)
+  await sleep(400)
+
+  const themeAudit = JSON.parse(await ev(`(() => {
+    const themes = ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']
+    const snap = (sel) => {
+      const el = document.querySelector(sel)
+      if (!el) return null
+      const s = getComputedStyle(el)
+      return { font: s.fontFamily, color: s.color, bg: s.backgroundColor, pad: s.padding, deco: s.textDecorationLine, weight: s.fontWeight }
+    }
+    const keep = document.body.className
+    const failedThemes = []
+    for (const th of themes) {
+      document.body.className = keep.replace(/theme-[a-z-]+/g, '').trim() + ' theme-' + th
+      const body = snap('#editor .cm-content')
+      const bodyCode = snap('#editor .cm-content .cm-md-inlinecode')
+      const tblCode = snap('#editor .cm-md-table-widget code')
+      const htmlCode = snap('#editor .cm-content .cm-md-html-code')
+      const bodyLink = snap('#editor .cm-content .cm-md-link')
+      const tblLink = snap('#editor .cm-md-table-widget a')
+      const tblMark = snap('#editor .cm-md-table-widget mark')
+      const bodyStrong = snap('#editor .cm-content .cm-md-strong')
+      const tblStrong = snap('#editor .cm-md-table-widget strong')
+      const errs = []
+      if (!body?.font.includes('LXGW WenKai')) errs.push('bodyFont=' + body?.font)
+      if (!bodyCode?.font.includes('JetBrains Mono')) errs.push('bodyCodeFont=' + bodyCode?.font)
+      if (tblCode?.font !== bodyCode?.font) errs.push('tblCodeFont')
+      if (tblCode?.bg !== bodyCode?.bg) errs.push('tblCodeBg')
+      if (tblCode?.color !== bodyCode?.color) errs.push('tblCodeColor')
+      if (tblCode?.pad !== bodyCode?.pad) errs.push('tblCodePad')
+      if (htmlCode?.color !== bodyCode?.color) errs.push('htmlCodeColor')
+      if (tblLink?.color !== bodyLink?.color || tblLink?.deco !== bodyLink?.deco) errs.push('tblLink')
+      if (tblMark?.color !== body?.color) errs.push('tblMarkColor=' + tblMark?.color)
+      if (tblStrong?.weight !== bodyStrong?.weight) errs.push('tblStrongWeight')
+      if (errs.length > 0) failedThemes.push(th + ':' + errs.join(','))
+    }
+    document.body.className = keep
+    return JSON.stringify(failedThemes)
+  })()`))
+  report.check('全部 12 套内置主题统一使用 LXGW WenKai 与 JetBrains Mono，且表格内代码/链接/高亮/粗体与正文样式完全一致',
+    themeAudit.length === 0,
+    JSON.stringify(themeAudit))
+
+  // 打开偏好设置 → 编辑器，确认字体粗细仅包含合法选项 ['0', '300', '400', '500']，且选 500 时表格 strong 同步升至 800
+  await openPrefs()
+  await ev(`(() => {
+    const btn = [...document.querySelectorAll('.colamd-pref-nav-item')].find((b) => /编辑器|Editor/.test(b.textContent || ''))
+    btn?.click()
+  })()`)
+  await sleep(200)
+  const weightUi = JSON.parse(await ev(`(() => {
+    const selects = [...document.querySelectorAll('.colamd-pref-pane select.colamd-pref-select')]
+    const weightSel = selects.find((s) => [...s.options].some((o) => o.value === '300') && [...s.options].some((o) => o.value === '500'))
+    if (!weightSel) return JSON.stringify({ found: false })
+    const values = [...weightSel.options].map((o) => o.value)
+    weightSel.value = '500'
+    weightSel.dispatchEvent(new Event('change', { bubbles: true }))
+    const strongW = getComputedStyle(document.querySelector('#editor .cm-md-table-widget strong')).fontWeight
+    weightSel.value = '0'
+    weightSel.dispatchEvent(new Event('change', { bubbles: true }))
+    return JSON.stringify({ found: true, values, strongW })
+  })()`))
+  await ev(`document.querySelector('.colamd-pref-modal .math-modal-btn.cancel')?.click(); true`)
+  await sleep(150)
+  report.check('偏好设置中字体粗细仅提供合法档位（默认 / 300 / 400 / 500）且选 500 时表格加粗同步抬升至 800',
+    weightUi.found && weightUi.values.join(',') === '0,300,400,500' && weightUi.strongW === '800',
+    JSON.stringify(weightUi))
+
   const errors = JSON.parse(await ev(`JSON.stringify(window.__verifyErrors ?? [])`))
   report.check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))
 } finally {
