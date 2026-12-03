@@ -270,6 +270,47 @@ try {
     (await doc()).includes('普通格格'),
     JSON.stringify(await doc()))
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 四、内置中文字体 LXGW WenKai 真加粗墨量校验（防止 500 900 虚假区间屏蔽粗体合成）
+  // ═══════════════════════════════════════════════════════════════════════════
+  console.log('四、内置 LXGW WenKai 中文加粗渲染墨量校验')
+  const ink = JSON.parse(await ev(`(async () => {
+    await document.fonts.ready;
+    await document.fonts.load('400 24px "LXGW WenKai"', '可见的部件内部工作寄存器');
+    await document.fonts.load('500 24px "LXGW WenKai"', '可见的部件内部工作寄存器');
+    await document.fonts.load('700 24px "LXGW WenKai"', '可见的部件内部工作寄存器');
+    await document.fonts.load('800 24px "LXGW WenKai"', '可见的部件内部工作寄存器');
+    const measure = (w) => {
+      const cv = document.createElement('canvas');
+      cv.width = 420; cv.height = 80;
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = '#000';
+      ctx.font = w + ' 24px "LXGW WenKai"';
+      ctx.fillText('内部工作寄存器', 10, 52);
+      const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
+      let sum = 0;
+      for (let i = 0; i < data.length; i += 4) sum += (255 - data[i]) / 255;
+      return Math.round(sum * 10) / 10;
+    };
+    const w400 = measure(400);
+    const w500 = measure(500);
+    const w700 = measure(700);
+    const w800 = measure(800);
+    return JSON.stringify({
+      w400, w500, w700, w800,
+      ratio700vs400: Number((w700 / Math.max(1, w400)).toFixed(3)),
+      ratio800vs500: Number((w800 / Math.max(1, w500)).toFixed(3)),
+    });
+  })()`))
+  report.check('LXGW WenKai 默认字重加粗（400 → 700）中文墨量显著增粗（>= 1.40x）',
+    ink.ratio700vs400 >= 1.4,
+    JSON.stringify(ink))
+  report.check('LXGW WenKai 中等字重加粗（500 → 800）中文墨量显著增粗（>= 1.35x）',
+    ink.ratio800vs500 >= 1.35,
+    JSON.stringify(ink))
+
   const errors = JSON.parse(await ev(`JSON.stringify(window.__verifyErrors ?? [])`))
   report.check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))
 } finally {

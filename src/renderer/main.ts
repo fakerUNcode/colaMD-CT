@@ -1296,7 +1296,8 @@ function outlineFromLines(lines: Iterable<string>): OutlineItem[] {
   let fence: { char: string; length: number } | null = null
   let index = 0
   for (const line of lines) {
-    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+    // 兼容引用块内的围栏代码块（`> ```python`），避免其中的 `# 注释` 被误判为标题
+    const fenceMatch = /^(?:[ \t]*>[ \t]*)*[ \t]{0,3}(`{3,}|~{3,})/.exec(line)
     if (fenceMatch) {
       const marker = fenceMatch[1]
       if (!fence) {
@@ -1308,7 +1309,11 @@ function outlineFromLines(lines: Iterable<string>): OutlineItem[] {
       continue
     }
     if (!fence) {
-      const match = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line)
+      // 兼容普通标题以及列表/引用容器内嵌的 ATX 标题（如 `1. ## 标题`、`- ### 标题`、`> ## 标题`）
+      const body = line
+        .replace(/^(?:[ \t]*>[ \t]*)+/, '')
+        .replace(/^[ \t]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/, '')
+      const match = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:\s+#+)?\s*$/.exec(body)
       if (match) {
         const raw = match[2].trim()
         const title = raw.replace(/!?(?:\[([^\]]*)\])\([^)]*\)/g, '$1').replace(/[*_`]/g, '').trim()
