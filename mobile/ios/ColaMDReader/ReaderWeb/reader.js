@@ -38,6 +38,7 @@
     const markdown = typeof payload.markdown === 'string' ? payload.markdown : '';
     const supportedThemes = new Set([
       'light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer',
+      'google', 'anthropic', 'latex-wenkai', 'latex-journal',
       'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight'
     ]);
     const theme = supportedThemes.has(payload.theme) ? payload.theme : 'light';

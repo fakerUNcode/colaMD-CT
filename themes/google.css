@@ -1,0 +1,57 @@
+/* ===== ColaMD Theme: Google =====
+   tech-orator / VoltAgent/awesome-design-md Google Gemini preset:
+   warm off-white canvas, soft sky-blue surfaces, crisp Google M3 blue links.
+
+   Import: Theme > Import Theme, or place in ~/.colamd/themes/
+   Variables target :root; element rules target the ColaMD editor DOM. */
+
+:root {
+  --bg-color: #faf9f6;
+  --text-color: #1f1f1f;
+  --text-secondary: #444746;
+  --text-muted: #6e7275;
+  --border-color: #e3e5e8;
+  --link-color: #0b57d0;
+  --code-bg: #eef3fa;
+  --code-block-bg: #f0f4f9;
+  --code-block-text: #1f1f1f;
+  --blockquote-border: #1a73e8;
+  --blockquote-bg: #f0f4f9;
+  --table-header-bg: #f0f4f9;
+  --selection-bg: rgba(26, 115, 232, 0.18);
+  --highlight-bg: #feefc3;
+  --font-body: 'LXGW WenKai', 'Google Sans', 'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', 'Fira Code', Menlo, Consolas, 'LXGW WenKai', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;
+}
+
+#editor .cm-content {
+  font-family: 'LXGW WenKai', 'Google Sans', 'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  line-height: 1.8;
+}
+
+#editor .cm-content .cm-md-atxheading1,
+#editor .cm-content .cm-md-atxheading2 {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+#editor .cm-content .cm-md-atxheading1 {
+  letter-spacing: -0.01em;
+}
+
+#editor .cm-content .cm-md-inlinecode,
+#editor .cm-content .cm-md-table-widget code,
+#editor .cm-content .cm-md-html-code {
+  color: #0b57d0;
+}
+
+#editor .cm-content .cm-md-blockquote {
+  padding-left: 20px;
+  padding-right: 16px;
+}
+
+#editor .cm-content .cm-md-table-widget th,
+#editor .cm-content .cm-md-table-widget td {
+  border-left: none;
+  border-right: none;
+}

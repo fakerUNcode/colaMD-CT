@@ -1,0 +1,76 @@
+/* ===== ColaMD Theme: LaTeX 中文期刊 (LaTeX CJK Journal) =====
+   Pure white paper, ctexart Chinese academic journal typesetting:
+   crisp screen Songti body + Kaiti/WenKai blockquotes + booktabs three-line tables.
+
+   Import: Theme > Import Theme, or place in ~/.colamd/themes/
+   Variables target :root; element rules target the ColaMD editor DOM. */
+
+:root {
+  --bg-color: #ffffff;
+  --text-color: #111111;
+  --text-secondary: #474747;
+  --text-muted: #737373;
+  --border-color: #d4d4d4;
+  --link-color: #164e87;
+  --code-bg: #f4f5f6;
+  --code-block-bg: #f7f8f9;
+  --code-block-text: #111111;
+  --blockquote-border: #444444;
+  --blockquote-bg: #fafafa;
+  --table-header-bg: #ffffff;
+  --selection-bg: rgba(22, 78, 135, 0.18);
+  --highlight-bg: #fff3b0;
+  --font-body: 'CMU Serif', 'Latin Modern Roman', 'Literata', 'Times New Roman', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'STZhongsong', 'STSong', 'LXGW WenKai', serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', 'Fira Code', Menlo, Consolas, 'LXGW WenKai', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;
+}
+
+#editor .cm-content {
+  font-family: 'CMU Serif', 'Latin Modern Roman', 'Literata', 'Times New Roman', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'STZhongsong', 'STSong', 'LXGW WenKai', serif;
+  line-height: 1.85;
+}
+
+#editor .cm-content .cm-md-atxheading1 {
+  text-align: center;
+  border-bottom: none;
+  padding-bottom: 0.2em;
+  letter-spacing: 0.01em;
+}
+
+#editor .cm-content .cm-md-atxheading2,
+#editor .cm-content .cm-md-atxheading3,
+#editor .cm-content .cm-md-atxheading4 {
+  border-bottom: none;
+  padding-bottom: 0;
+  font-weight: 700;
+}
+
+#editor .cm-content .cm-md-inlinecode,
+#editor .cm-content .cm-md-table-widget code,
+#editor .cm-content .cm-md-html-code {
+  color: #1f3a52;
+}
+
+#editor .cm-content .cm-md-blockquote {
+  border-left-width: 2px;
+  padding-left: 24px;
+  padding-right: 20px;
+}
+
+body:not(.has-custom-font) #editor .cm-content .cm-md-blockquote {
+  font-family: 'CMU Serif', 'Latin Modern Roman', 'Literata', 'Times New Roman', 'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi', serif;
+}
+
+#editor .cm-content .cm-md-table-widget th,
+#editor .cm-content .cm-md-table-widget td {
+  border: none;
+}
+
+#editor .cm-content .cm-md-table-widget th {
+  border-top: 2px solid #111111;
+  border-bottom: 1px solid #111111;
+  font-weight: 700;
+}
+
+#editor .cm-content .cm-md-table-widget tbody tr:last-child td {
+  border-bottom: 2px solid #111111;
+}

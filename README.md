@@ -12,7 +12,7 @@
 
 ColaMD is an open-source, free, elegant Markdown editor for writing, notes, and documentation. It is built for people who just want to write: no toolbars, no status bar, nothing to configure: just your text and a file list, with a tab strip only when you open a second document.
 
-It offers true WYSIWYG editing, 12 built-in themes, rich-text copy, smart line breaks, search and replace, a document outline, PDF / HTML / Word export, and support for macOS, Windows, and Linux.
+It offers true WYSIWYG editing, 16 built-in themes, rich-text copy, smart line breaks, search and replace, a document outline, PDF / HTML / Word export, and support for macOS, Windows, and Linux.
 
 Whatever writes the file (an AI agent such as Claude Code or Codex, a script, or another editor), ColaMD shows the new content right away. No reopening, no manual refresh.
 
@@ -34,7 +34,7 @@ Whatever writes the file (an AI agent such as Claude Code or Codex, a script, or
 
 ## Themes
 
-Twelve built-in themes, six light, six dark, inspired by Bear, Notion, iA Writer, Kindle, Solarized, Nord, Gruvbox, and Dracula. Every one of them is also a standalone CSS file in [`themes/`](themes/), with a guide to [writing your own](themes/README.md) and a commented [template](themes/template.css) to copy.
+Sixteen built-in themes, ten light, six dark, inspired by Google, Anthropic, LaTeX typesetting, Bear, Notion, iA Writer, Kindle, Solarized, Nord, Gruvbox, and Dracula. Every one of them is also a standalone CSS file in [`themes/`](themes/), with a guide to [writing your own](themes/README.md) and a commented [template](themes/template.css) to copy.
 
 <p align="center">
   <img src="docs/images/theme-swatches.svg" alt="ColaMD themes" width="92%">
@@ -52,7 +52,7 @@ Twelve built-in themes, six light, six dark, inspired by Bear, Notion, iA Writer
 - **Search & Replace**: Find anything in the current document with ⌘/Ctrl+F, then replace the current match or all matches.
 - **Smart Line Breaks**: Single newlines render as line breaks, matching how people and AI tools write Markdown.
 - **Rich Text Copy**: Copy content with formatting preserved into WeChat, email, and other rich-text editors.
-- **Themes**: Twelve built-in themes for focused writing in light or dark environments.
+- **Themes**: Sixteen built-in themes for focused writing in light or dark environments.
 - **Recent Files & Session Restore**: Jump back to the last 10 documents from the File menu, and reopen where you left off at launch.
 - **Editor Font Settings**: Pick any installed system font and size for the editor; your choice wins over theme defaults.
 - **Multiple Windows**: Independent editor windows, each with its own save queue and close protection.

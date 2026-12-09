@@ -1,0 +1,61 @@
+/* ===== ColaMD Theme: Anthropic =====
+   tech-orator / VoltAgent/awesome-design-md Anthropic & Claude preset:
+   warm ivory paper, oat surfaces, terracotta editorial accents, deep charcoal code blocks.
+
+   Import: Theme > Import Theme, or place in ~/.colamd/themes/
+   Variables target :root; element rules target the ColaMD editor DOM. */
+
+:root {
+  --bg-color: #faf9f5;
+  --text-color: #141413;
+  --text-secondary: #5e5d59;
+  --text-muted: #87867f;
+  --border-color: #dedcd1;
+  --link-color: #b54d2b;
+  --code-bg: #eceae1;
+  --code-block-bg: #262624;
+  --code-block-text: #faf9f5;
+  --blockquote-border: #c96442;
+  --blockquote-bg: #f5f4ed;
+  --table-header-bg: #f5f4ed;
+  --selection-bg: rgba(201, 100, 66, 0.22);
+  --highlight-bg: #f3dfc1;
+  --font-body: 'LXGW WenKai', 'Literata', Georgia, 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Mono', 'Fira Code', Menlo, Consolas, 'LXGW WenKai', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;
+}
+
+#editor .cm-content {
+  font-family: 'LXGW WenKai', 'Literata', Georgia, 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', serif;
+  line-height: 1.85;
+}
+
+#editor .cm-content .cm-md-atxheading1,
+#editor .cm-content .cm-md-atxheading2 {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+#editor .cm-content .cm-md-atxheading1 {
+  letter-spacing: -0.015em;
+}
+
+#editor .cm-content .cm-md-inlinecode,
+#editor .cm-content .cm-md-table-widget code,
+#editor .cm-content .cm-md-html-code {
+  color: #a84728;
+}
+
+#editor .cm-content .cm-md-blockquote {
+  padding-left: 20px;
+  padding-right: 16px;
+}
+
+#editor .cm-content .cm-md-table-widget th,
+#editor .cm-content .cm-md-table-widget td {
+  border-left: none;
+  border-right: none;
+}
+
+#editor .cm-content .cm-md-table-widget th {
+  border-bottom: 1.5px solid #c2c0b6;
+}

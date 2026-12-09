@@ -1,6 +1,6 @@
 /* ======= PREMIUM THEMES =======
-   9 built-in themes inspired by best-in-class writing & reading apps.
-   Light: Sepia 羊皮纸 · Notion 简白 · Bear 熊红 · Writer 作家
+   13 built-in extension themes (16 total with Light / Dark / Elegant).
+   Light: Sepia 羊皮纸 · Notion 简白 · Bear 熊红 · Writer 作家 · Google · Anthropic · LaTeX 文楷 · LaTeX 中文期刊
    Dark:  Solarized Dark 夜航 · Nord 极地 · Gruvbox 暖木 · Dracula 德古拉 · Midnight 午夜
 */
 
@@ -75,6 +75,86 @@ body.theme-writer {
   --table-header-bg: #f2f2ee;
   --selection-bg: rgba(59, 110, 196, 0.15);
   --highlight-bg: #fff3a3;
+}
+/* ---------- Google ----------
+   tech-orator / awesome-design-md Google Gemini preset:
+   warm off-white canvas, soft sky-blue shell, crisp Google M3 blue links. */
+body.theme-google {
+  --bg-color: #faf9f6;
+  --text-color: #1f1f1f;
+  --text-secondary: #444746;
+  --text-muted: #6e7275;
+  --border-color: #e3e5e8;
+  --link-color: #0b57d0;
+  --code-bg: #eef3fa;
+  --code-block-bg: #f0f4f9;
+  --code-block-text: #1f1f1f;
+  --blockquote-border: #1a73e8;
+  --blockquote-bg: #f0f4f9;
+  --table-header-bg: #f0f4f9;
+  --selection-bg: rgba(26, 115, 232, 0.18);
+  --highlight-bg: #feefc3;
+  --font-body: 'LXGW WenKai', 'Google Sans', 'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+}
+/* ---------- Anthropic ----------
+   tech-orator / awesome-design-md Anthropic & Claude preset:
+   warm ivory paper, oat surfaces, terracotta editorial accents, deep charcoal code blocks. */
+body.theme-anthropic {
+  --bg-color: #faf9f5;
+  --text-color: #141413;
+  --text-secondary: #5e5d59;
+  --text-muted: #87867f;
+  --border-color: #dedcd1;
+  --link-color: #b54d2b;
+  --code-bg: #eceae1;
+  --code-block-bg: #262624;
+  --code-block-text: #faf9f5;
+  --blockquote-border: #c96442;
+  --blockquote-bg: #f5f4ed;
+  --table-header-bg: #f5f4ed;
+  --selection-bg: rgba(201, 100, 66, 0.22);
+  --highlight-bg: #f3dfc1;
+  --font-body: 'LXGW WenKai', 'Literata', Georgia, 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', serif;
+}
+/* ---------- LaTeX 文楷 (LaTeX WenKai) ----------
+   Pure white paper, CMU/Literata Latin serif + LXGW WenKai CJK,
+   academic hyperref navy links and classic booktabs three-line tables. */
+body.theme-latex-wenkai {
+  --bg-color: #ffffff;
+  --text-color: #111111;
+  --text-secondary: #4a4a4a;
+  --text-muted: #767676;
+  --border-color: #d8d8d8;
+  --link-color: #1a4b8c;
+  --code-bg: #f4f5f7;
+  --code-block-bg: #f7f8fa;
+  --code-block-text: #111111;
+  --blockquote-border: #333333;
+  --blockquote-bg: transparent;
+  --table-header-bg: #ffffff;
+  --selection-bg: rgba(26, 75, 140, 0.18);
+  --highlight-bg: #fff3b0;
+  --font-body: 'CMU Serif', 'Latin Modern Roman', 'Literata', 'Times New Roman', 'LXGW WenKai', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', serif;
+}
+/* ---------- LaTeX 中文期刊 (LaTeX CJK Journal) ----------
+   Pure white paper, ctexart Chinese academic journal typesetting:
+   crisp screen Songti body + Kaiti/WenKai blockquotes + booktabs three-line tables. */
+body.theme-latex-journal {
+  --bg-color: #ffffff;
+  --text-color: #111111;
+  --text-secondary: #474747;
+  --text-muted: #737373;
+  --border-color: #d4d4d4;
+  --link-color: #164e87;
+  --code-bg: #f4f5f6;
+  --code-block-bg: #f7f8f9;
+  --code-block-text: #111111;
+  --blockquote-border: #444444;
+  --blockquote-bg: #fafafa;
+  --table-header-bg: #ffffff;
+  --selection-bg: rgba(22, 78, 135, 0.18);
+  --highlight-bg: #fff3b0;
+  --font-body: 'CMU Serif', 'Latin Modern Roman', 'Literata', 'Times New Roman', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'STZhongsong', 'STSong', 'LXGW WenKai', serif;
 }
 /* ---------- 夜航 Solarized Dark ----------
    The dark half of Solarized: deep teal-black sea,
