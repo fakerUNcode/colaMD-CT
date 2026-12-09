@@ -21,7 +21,7 @@
 | 共存 | — | **并行安装互不影响** |
 | 应用内更新 | GitHub Releases | **已禁用**（防止被官方包覆盖升级，更新请重新构建） |
 
-其余全部继承官方版：12 套主题、导出（PDF/HTML/Word/图片/幻灯片）、标签页、大纲、文件面板、源码模式、实时同步磁盘、Mermaid、KaTeX、脚注……
+其余全部继承官方版：16 套主题、导出（PDF/HTML/Word/图片/幻灯片）、标签页、大纲、文件面板、源码模式、实时同步磁盘、Mermaid、KaTeX、脚注……
 
 ## 构建
 
@@ -68,7 +68,7 @@ wsl -d Ubuntu-24.04 -- bash build-tools/wsl-build.sh all
 | **编辑**（v2.7.24 新增） | 撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选 / **查找 / 查找下一个 / 查找上一个 / 替换**——与 macOS 的「编辑」菜单一一对应；此前这些在 Windows 上没有可见入口 |
 | **格式** | 加粗、斜体、下划线、行内代码、删除线、高亮、行内公式、上标、下标、脚注；标题 ▸（1-6 级 + 正文 + 提升/降低级别）；三种列表；引用、代码块、公式块——**选中文字后一下点击即生效** |
 | 插入 | 链接、图片、表格、公式块、代码块、水平线、脚注 |
-| 视图 | 源码模式、文件列表、文件列表位置 ▸；编辑器字体…；主题 ▸（12 内置 + 自定义 + 导入）、正文宽度 ▸、界面语言 ▸；字号、全屏、幻灯片 |
+| 视图 | 源码模式、文件列表、文件列表位置 ▸；编辑器字体…；主题 ▸（16 内置 + 自定义 + 导入）、正文宽度 ▸、界面语言 ▸；字号、全屏、幻灯片 |
 | 更多 | 偏好设置、Markdown 语法、新功能演示、检查更新…（v2.7.25）、关于 ColaMD CT…、项目主页 |
 
 - 面板开着时把鼠标划到另一个模块按钮上，直接切换到那一栏（菜单栏手感）；二级项悬停展开；`Esc` 或点外面收起
@@ -336,4 +336,5 @@ src/renderer/preferences.ts     偏好设置弹窗（按功能分区）
 19. **嵌套格式与容器交叉冲突全面排盲修复**（2.7.34）：修复 `***粗斜***` / `**粗体*斜体***` 共享边界显形残缺与多级 `> > >` 引用前缀同步显形；打通引用块/列表内表格的渲染、列宽拖拽、单元格点击显形就地编辑及容器前缀保留，修复文末表格提交退回源码与 `$5 | $10` 跨列误配；统一表格单元格/大纲的嵌套强调 3 倍数护栏；修复引用内公式块/代码块复制/HTML 块/Mermaid/空引用行高亮隔离、引用内格式命令保留 `> ` 前缀及引用内表格 HTML 导出保真
 20. **内置中文字体加粗渲染修复与容器内标题大纲兼容**（2.7.35）：修正 `fonts.css` 中 `LXGW WenKai` 静态字体误标 `500 900` 区间导致 Chromium 禁用合成粗体的缺陷（改为精确 `300`/`400`/`500`），解决羊皮纸/雅致主题下中文 `**加粗**` 与普通正文无异的问题；扩展大纲提取兼容 `1. ##` / `- ###` / `> ##` 容器内标题并过滤引用内代码块注释；新增中文加粗像素墨量与容器标题回归断言
 21. **阶段性完备里程碑：全主题霞鹜文楷、表格与渲染一致性及合法字重规范**（2.8.0）：修复 12 套主题表格内 `<code>`、`<a>`、`<mark>`、`<strong>` 与 HTML `<code>` 渲染缺失/深色黑字问题并全局接入内置 `JetBrains Mono` 等宽字体；全部 12 套内置主题与独立主题统一采用内置 `LXGW WenKai`（霞鹜文楷）；字体粗细设置限定为合法档位（默认 / `300` 细体 / `400` 常规 / `500` 中等）并自动归一化历史非法配置
-22. 回归（一条一条跑，不要并行）：`verify:markdown`、`verify:source-mode`（198）、`verify:list`（43）、`verify:themes`、`verify:table-ops`（60）、`verify:syntax`（198）、`verify:reveal-search`（118）、`verify:commands`（31）、`verify:table-cells`（75）、`verify:image-menu`（24）、`verify:image-render`（20）、`verify:image-controls`（10）、`verify:mac-updater`（6）、`verify:v2731`（19）、`verify:keybindings`（27）、`verify:outline`（7）、`verify:math-click`（5）、`verify:menu-parity`（44）、`verify:startup-updates`（28）
+22. **新增 4 套预设主题：Google、Anthropic 与双版 LaTeX 风格**（2.8.1）：内置主题扩充至 16 套，新增 `Google`（暖白画布与柔蓝壳层）、`Anthropic`（暖象牙纸与赤陶强调色）、`LaTeX 文楷`（纯白纸面 + 霞鹜文楷 + `booktabs` 三线表）与 `LaTeX 中文期刊`（纯白纸面 + 舒适期刊宋体与引文楷体 + `booktabs` 三线表），同步更新独立主题文件、桌面端双菜单、Web 预览、iOS 阅读器与主题验收矩阵
+23. 回归（一条一条跑，不要并行）：`verify:markdown`、`verify:source-mode`（198）、`verify:list`（43）、`verify:themes`、`verify:table-ops`（60）、`verify:syntax`（198）、`verify:reveal-search`（118）、`verify:commands`（31）、`verify:table-cells`（75）、`verify:image-menu`（24）、`verify:image-render`（20）、`verify:image-controls`（10）、`verify:mac-updater`（6）、`verify:v2731`、`verify:keybindings`（27）、`verify:outline`（7）、`verify:math-click`（5）、`verify:menu-parity`、`verify:startup-updates`（28）

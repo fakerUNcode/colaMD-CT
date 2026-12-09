@@ -838,6 +838,18 @@ body.theme-writer .cm-content {
   line-height: 1.8;
 }
 
+body.theme-google .cm-content {
+  font-family: var(--font-body);
+  line-height: 1.8;
+}
+
+body.theme-anthropic .cm-content,
+body.theme-latex-wenkai .cm-content,
+body.theme-latex-journal .cm-content {
+  font-family: var(--font-body);
+  line-height: 1.85;
+}
+
 /* 加粗的颜色 */
 
 /* 行内代码的字色（正文行内代码、表格单元格 <code>、行内 HTML <code> 统一跟随主题） */
@@ -874,6 +886,18 @@ body.theme-midnight .cm-content .cm-md-html-code { color: #e5786d; }
 body.theme-writer .cm-content .cm-md-inlinecode,
 body.theme-writer .cm-content .cm-md-table-widget code,
 body.theme-writer .cm-content .cm-md-html-code { color: #3b6ec4; }
+body.theme-google .cm-content .cm-md-inlinecode,
+body.theme-google .cm-content .cm-md-table-widget code,
+body.theme-google .cm-content .cm-md-html-code { color: #0b57d0; }
+body.theme-anthropic .cm-content .cm-md-inlinecode,
+body.theme-anthropic .cm-content .cm-md-table-widget code,
+body.theme-anthropic .cm-content .cm-md-html-code { color: #a84728; }
+body.theme-latex-wenkai .cm-content .cm-md-inlinecode,
+body.theme-latex-wenkai .cm-content .cm-md-table-widget code,
+body.theme-latex-wenkai .cm-content .cm-md-html-code { color: #243b53; }
+body.theme-latex-journal .cm-content .cm-md-inlinecode,
+body.theme-latex-journal .cm-content .cm-md-table-widget code,
+body.theme-latex-journal .cm-content .cm-md-html-code { color: #1f3a52; }
 
 /* 标题的颜色 */
 body.theme-solarized-dark .cm-content .cm-md-atxheading1,
@@ -929,19 +953,98 @@ body.theme-bear .cm-content .cm-md-atxheading1 {
   letter-spacing: -0.01em;
 }
 
+body.theme-google .cm-content .cm-md-atxheading1,
+body.theme-google .cm-content .cm-md-atxheading2,
+body.theme-anthropic .cm-content .cm-md-atxheading1,
+body.theme-anthropic .cm-content .cm-md-atxheading2 {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+body.theme-google .cm-content .cm-md-atxheading1 {
+  letter-spacing: -0.01em;
+}
+
+body.theme-anthropic .cm-content .cm-md-atxheading1 {
+  letter-spacing: -0.015em;
+}
+
+body.theme-latex-wenkai .cm-content .cm-md-atxheading1,
+body.theme-latex-journal .cm-content .cm-md-atxheading1 {
+  text-align: center;
+  border-bottom: none;
+  padding-bottom: 0.2em;
+  letter-spacing: 0.01em;
+}
+
+body.theme-latex-wenkai .cm-content .cm-md-atxheading2,
+body.theme-latex-wenkai .cm-content .cm-md-atxheading3,
+body.theme-latex-wenkai .cm-content .cm-md-atxheading4,
+body.theme-latex-journal .cm-content .cm-md-atxheading2,
+body.theme-latex-journal .cm-content .cm-md-atxheading3,
+body.theme-latex-journal .cm-content .cm-md-atxheading4 {
+  border-bottom: none;
+  padding-bottom: 0;
+  font-weight: 700;
+}
+
 /* 引用块 */
 body.theme-writer .cm-content .cm-md-blockquote {
   border-left-width: 3px;
   font-style: normal;
 }
 
+body.theme-google .cm-content .cm-md-blockquote,
+body.theme-anthropic .cm-content .cm-md-blockquote {
+  padding-left: 20px;
+  padding-right: 16px;
+}
+
+body.theme-latex-wenkai .cm-content .cm-md-blockquote,
+body.theme-latex-journal .cm-content .cm-md-blockquote {
+  border-left-width: 2px;
+  padding-left: 24px;
+  padding-right: 20px;
+}
+
+body.theme-latex-journal:not(.has-custom-font) .cm-content .cm-md-blockquote {
+  font-family: 'CMU Serif', 'Latin Modern Roman', 'Literata', 'Times New Roman', 'LXGW WenKai', 'Kaiti SC', 'STKaiti', 'KaiTi', serif;
+}
+
 /* 表格 */
 body.theme-elegant .cm-content .cm-md-table-widget th,
 body.theme-elegant .cm-content .cm-md-table-widget td,
 body.theme-notion .cm-content .cm-md-table-widget th,
-body.theme-notion .cm-content .cm-md-table-widget td {
+body.theme-notion .cm-content .cm-md-table-widget td,
+body.theme-google .cm-content .cm-md-table-widget th,
+body.theme-google .cm-content .cm-md-table-widget td,
+body.theme-anthropic .cm-content .cm-md-table-widget th,
+body.theme-anthropic .cm-content .cm-md-table-widget td {
   border-left: none;
   border-right: none;
+}
+
+body.theme-anthropic .cm-content .cm-md-table-widget th {
+  border-bottom: 1.5px solid #c2c0b6;
+}
+
+body.theme-latex-wenkai .cm-content .cm-md-table-widget th,
+body.theme-latex-wenkai .cm-content .cm-md-table-widget td,
+body.theme-latex-journal .cm-content .cm-md-table-widget th,
+body.theme-latex-journal .cm-content .cm-md-table-widget td {
+  border: none;
+}
+
+body.theme-latex-wenkai .cm-content .cm-md-table-widget th,
+body.theme-latex-journal .cm-content .cm-md-table-widget th {
+  border-top: 2px solid #111111;
+  border-bottom: 1px solid #111111;
+  font-weight: 700;
+}
+
+body.theme-latex-wenkai .cm-content .cm-md-table-widget tbody tr:last-child td,
+body.theme-latex-journal .cm-content .cm-md-table-widget tbody tr:last-child td {
+  border-bottom: 2px solid #111111;
 }
 
 body.theme-elegant .cm-content .cm-md-table-widget th {

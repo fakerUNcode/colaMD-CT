@@ -246,7 +246,9 @@ private enum ReaderReadingPalette {
     static func page(for theme: ReaderTheme, colorScheme: ColorScheme) -> Color {
         switch theme {
         case .system: colorScheme == .dark ? Color(red: 0.05, green: 0.067, blue: 0.09) : .white
-        case .light, .notion, .bear: .white
+        case .light, .notion, .bear, .latexWenkai, .latexJournal: .white
+        case .google: Color(red: 0.980, green: 0.976, blue: 0.965)
+        case .anthropic: Color(red: 0.980, green: 0.976, blue: 0.961)
         case .dark: Color(red: 0.05, green: 0.067, blue: 0.09)
         case .elegant: Color(red: 0.94, green: 0.93, blue: 0.92)
         case .sepia: Color(red: 0.965, green: 0.937, blue: 0.878)
@@ -263,6 +265,9 @@ private enum ReaderReadingPalette {
         switch theme {
         case .system: colorScheme == .dark ? Color(red: 0.90, green: 0.93, blue: 0.95) : Color(red: 0.14, green: 0.16, blue: 0.18)
         case .light, .notion, .bear: Color(red: 0.14, green: 0.16, blue: 0.18)
+        case .google: Color(red: 0.122, green: 0.122, blue: 0.122)
+        case .anthropic: Color(red: 0.078, green: 0.078, blue: 0.075)
+        case .latexWenkai, .latexJournal: Color(red: 0.067, green: 0.067, blue: 0.067)
         case .dark: Color(red: 0.90, green: 0.93, blue: 0.95)
         case .elegant: Color(red: 0.17, green: 0.17, blue: 0.17)
         case .sepia: Color(red: 0.31, green: 0.25, blue: 0.20)
@@ -285,6 +290,10 @@ private enum ReaderReadingPalette {
         case .notion: Color(red: 0.216, green: 0.208, blue: 0.184)
         case .bear: Color(red: 0.831, green: 0.239, blue: 0.165)
         case .writer: Color(red: 0.231, green: 0.431, blue: 0.769)
+        case .google: Color(red: 0.043, green: 0.341, blue: 0.816)
+        case .anthropic: Color(red: 0.710, green: 0.302, blue: 0.169)
+        case .latexWenkai: Color(red: 0.102, green: 0.294, blue: 0.549)
+        case .latexJournal: Color(red: 0.086, green: 0.306, blue: 0.529)
         case .solarizedDark: Color(red: 0.188, green: 0.576, blue: 0.855)
         case .nord: Color(red: 0.533, green: 0.753, blue: 0.816)
         case .gruvbox: Color(red: 0.514, green: 0.647, blue: 0.596)

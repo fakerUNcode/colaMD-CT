@@ -4,6 +4,18 @@
 
 ---
 
+## v2.8.1 · 新增 Google、Anthropic 与双版 LaTeX 论文还原预设主题
+
+内置主题由 12 套扩充至 16 套（浅色 10 套、深色 6 套），全部同步覆盖桌面端双菜单、独立 `.css` 主题文件、HTML/PDF 导出、Web 预览与 iOS 阅读器：
+
+- **Google（`google`）**: 源自 `tech-orator` / `VoltAgent/awesome-design-md` Google Gemini 预设，采用暖白画布 `#faf9f6`、柔蓝壳层 `#f0f4f9`、Google M3 深蓝链接与行内代码 `#0b57d0`、无底线清爽标题与横线数据表，搭配内置 `LXGW WenKai` 舒适阅读字体
+- **Anthropic（`anthropic`）**: 源自 `tech-orator` / `VoltAgent/awesome-design-md` Anthropic & Claude 预设，采用暖象牙纸面 `#faf9f5`、燕麦色面板 `#f5f4ed`、赤陶强调色（链接 `#b54d2b` / 引用线 `#c96442`）与深炭代码块 `#262624`，呈现静谧研究出版物排版质感
+- **LaTeX 文楷（`latex-wenkai`）**: 白底学术论文还原风格，纯白纸面 `#ffffff` 与学术深蓝链接 `#1a4b8c`，西文优先 `CMU Serif` / `Latin Modern Roman` / 内置 `Literata` 并搭配内置 `LXGW WenKai` 霞鹜文楷，支持居中论文标题、无底线粗体章节与经典 `booktabs` 学术三线表
+- **LaTeX 中文期刊（`latex-journal`）**: 白底中文学术期刊排版还原风格，采用清晰舒适的屏显期刊宋体栈（思源宋体 / `Noto Serif SC` / `Songti SC`，内置 `LXGW WenKai` 兜底）结合引文楷体规范与 `booktabs` 三线表，兼顾科研论文阅读清晰度与学术出版美感
+- **全量回归验收**: `check:theme-colors`、`verify:themes`、`verify:menu-parity`、`verify:features` 与 `verify:v2731` 均已扩充覆盖全部 16 套主题，全套串行真机验收与本地打包零回归通过
+
+---
+
 ## v2.8.0 · 阶段性完备里程碑：全主题霞鹜文楷统一、表格与全渲染层一致性及合法字重规范
 
 作为阶段性收官版本，全面拉齐 12 套内置与独立主题在正文、表格、引用块、大纲与 HTML 导出中的渲染一致性，并规范字体字重设置体验：

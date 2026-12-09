@@ -329,7 +329,7 @@ try {
   await sleep(400)
 
   const themeAudit = JSON.parse(await ev(`(() => {
-    const themes = ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']
+    const themes = ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'google', 'anthropic', 'latex-wenkai', 'latex-journal', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']
     const snap = (sel) => {
       const el = document.querySelector(sel)
       if (!el) return null
@@ -351,6 +351,9 @@ try {
       const tblStrong = snap('#editor .cm-md-table-widget strong')
       const errs = []
       if (!body?.font.includes('LXGW WenKai')) errs.push('bodyFont=' + body?.font)
+      if (th === 'latex-journal' && (!body?.font.includes('Literata') || !/Source Han Serif SC|Noto Serif SC|Songti SC/.test(body?.font || ''))) {
+        errs.push('journalFont=' + body?.font)
+      }
       if (!bodyCode?.font.includes('JetBrains Mono')) errs.push('bodyCodeFont=' + bodyCode?.font)
       if (tblCode?.font !== bodyCode?.font) errs.push('tblCodeFont')
       if (tblCode?.bg !== bodyCode?.bg) errs.push('tblCodeBg')
@@ -365,7 +368,7 @@ try {
     document.body.className = keep
     return JSON.stringify(failedThemes)
   })()`))
-  report.check('全部 12 套内置主题统一使用 LXGW WenKai 与 JetBrains Mono，且表格内代码/链接/高亮/粗体与正文样式完全一致',
+  report.check('全部 16 套内置主题均符合字体栈与表格内代码/链接/高亮/粗体渲染一致性',
     themeAudit.length === 0,
     JSON.stringify(themeAudit))
 
@@ -393,6 +396,68 @@ try {
   report.check('偏好设置中字体粗细仅提供合法档位（默认 / 300 / 400 / 500）且选 500 时表格加粗同步抬升至 800',
     weightUi.found && weightUi.values.join(',') === '0,300,400,500' && weightUi.strongW === '800',
     JSON.stringify(weightUi))
+
+  // 验证新增 4 套预设主题（google / anthropic / latex-wenkai / latex-journal）的专属视觉与排版规则
+  await setDoc([
+    '# 论文标题',
+    '',
+    '## 一级章节',
+    '',
+    '> 学术引文段落',
+    '',
+    '| 列甲 | 列乙 |',
+    '| --- | --- |',
+    '| 值甲 | 值乙 |',
+    '',
+  ].join('\n'))
+  await select(0)
+  await sleep(300)
+  const newThemeChecks = JSON.parse(await ev(`(() => {
+    const keep = document.body.className
+    const read = (th) => {
+      document.body.className = keep.replace(/theme-[a-z-]+/g, '').trim() + ' theme-' + th
+      const bs = getComputedStyle(document.body)
+      const h1 = getComputedStyle(document.querySelector('#editor .cm-md-atxheading1'))
+      const q = getComputedStyle(document.querySelector('#editor .cm-md-blockquote'))
+      const thEl = getComputedStyle(document.querySelector('#editor .cm-md-table-widget th'))
+      const tdEl = getComputedStyle(document.querySelector('#editor .cm-md-table-widget tbody tr:last-child td'))
+      return {
+        bg: bs.backgroundColor,
+        h1Align: h1.textAlign,
+        h1BorderBottom: parseFloat(h1.borderBottomWidth),
+        qFont: q.fontFamily,
+        thTop: parseFloat(thEl.borderTopWidth),
+        thBottom: parseFloat(thEl.borderBottomWidth),
+        thLeft: parseFloat(thEl.borderLeftWidth),
+        tdBottom: parseFloat(tdEl.borderBottomWidth),
+      }
+    }
+    const out = {
+      google: read('google'),
+      anthropic: read('anthropic'),
+      latexWenkai: read('latex-wenkai'),
+      latexJournal: read('latex-journal'),
+    }
+    document.body.className = keep
+    return JSON.stringify(out)
+  })()`))
+  report.check('新增 4 套主题画布底色、居中无底线标题、期刊引文楷体与 LaTeX 三线表样式全部生效',
+    newThemeChecks.google.bg === 'rgb(250, 249, 246)'
+      && newThemeChecks.anthropic.bg === 'rgb(250, 249, 245)'
+      && newThemeChecks.latexWenkai.bg === 'rgb(255, 255, 255)'
+      && newThemeChecks.latexJournal.bg === 'rgb(255, 255, 255)'
+      && newThemeChecks.latexWenkai.h1Align === 'center'
+      && newThemeChecks.latexWenkai.h1BorderBottom === 0
+      && newThemeChecks.latexJournal.h1Align === 'center'
+      && /Kaiti|KaiTi|LXGW WenKai/.test(newThemeChecks.latexJournal.qFont)
+      && newThemeChecks.latexWenkai.thTop >= 1.5
+      && newThemeChecks.latexWenkai.thBottom > 0 && newThemeChecks.latexWenkai.thBottom <= 1.1
+      && newThemeChecks.latexWenkai.thTop > newThemeChecks.latexWenkai.thBottom * 1.5
+      && newThemeChecks.latexWenkai.thLeft === 0
+      && newThemeChecks.latexWenkai.tdBottom >= 1.5
+      && newThemeChecks.latexJournal.thTop >= 1.5
+      && newThemeChecks.latexJournal.tdBottom >= 1.5,
+    JSON.stringify(newThemeChecks))
 
   const errors = JSON.parse(await ev(`JSON.stringify(window.__verifyErrors ?? [])`))
   report.check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))

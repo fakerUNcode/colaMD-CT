@@ -102,6 +102,8 @@ async function refreshStartupMode(): Promise<void> {
 const THEME_LABELS: [string, string, string][] = [
   ['light', '浅色', 'Light'], ['elegant', '雅致', 'Elegant'], ['notion', '简白', 'Notion'],
   ['writer', '作家', 'Writer'], ['bear', '熊红', 'Bear'], ['sepia', '羊皮纸', 'Sepia'],
+  ['google', 'Google', 'Google'], ['anthropic', 'Anthropic', 'Anthropic'],
+  ['latex-wenkai', 'LaTeX 文楷', 'LaTeX (WenKai)'], ['latex-journal', 'LaTeX 中文期刊', 'LaTeX (CJK Journal)'],
   ['dark', '深色', 'Dark'], ['gruvbox', '暖木', 'Gruvbox'], ['midnight', '午夜', 'Midnight'],
   ['solarized-dark', '夜航', 'Solarized Dark'], ['nord', '极地', 'Nord'], ['dracula', '德古拉', 'Dracula'],
 ]

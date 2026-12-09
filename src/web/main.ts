@@ -8,7 +8,7 @@
 //                  The homepage owns the frame around it, so this page asks the
 //                  parent over postMessage when to grow and when to come back.
 //
-// Scope is deliberate (MVP): typing, the 12 themes, and one sample document.
+// Scope is deliberate (MVP): typing, the 16 themes, and one sample document.
 // Tabs, the file list, search, export, diagrams and formulas stay in the app.
 
 import { createEditor, setMarkdown } from '../renderer/editor/editor'
@@ -26,7 +26,7 @@ const EMBED = new URLSearchParams(location.search).has('embed')
 // the system overlay ones look heavy inside a window.
 document.body.classList.add('web-playground')
 
-// id, 中文名, English name. Same twelve themes as the desktop app.
+// id, 中文名, English name. Same sixteen themes as the desktop app.
 const THEMES: Array<[string, string, string]> = [
   ['light', '浅色', 'Light'],
   ['elegant', '雅致', 'Elegant'],
@@ -34,6 +34,10 @@ const THEMES: Array<[string, string, string]> = [
   ['writer', '作家', 'Writer'],
   ['bear', '熊红', 'Bear'],
   ['sepia', '羊皮纸', 'Sepia'],
+  ['google', 'Google', 'Google'],
+  ['anthropic', 'Anthropic', 'Anthropic'],
+  ['latex-wenkai', 'LaTeX 文楷', 'LaTeX (WenKai)'],
+  ['latex-journal', 'LaTeX 中文期刊', 'LaTeX (CJK Journal)'],
   ['dark', '深色', 'Dark'],
   ['midnight', '午夜', 'Midnight'],
   ['solarized-dark', '夜航', 'Solarized Dark'],

@@ -31,6 +31,10 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     case notion
     case bear
     case writer
+    case google
+    case anthropic
+    case latexWenkai = "latex-wenkai"
+    case latexJournal = "latex-journal"
     case solarizedDark = "solarized-dark"
     case nord
     case gruvbox
@@ -49,6 +53,10 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .notion: "简白"
         case .bear: "熊红"
         case .writer: "作家"
+        case .google: "Google"
+        case .anthropic: "Anthropic"
+        case .latexWenkai: "LaTeX 文楷"
+        case .latexJournal: "LaTeX 中文期刊"
         case .solarizedDark: "夜航"
         case .nord: "极地"
         case .gruvbox: "暖木"

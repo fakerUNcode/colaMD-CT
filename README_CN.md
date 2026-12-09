@@ -9,7 +9,7 @@
 
 ColaMD 是一款开源、免费、优雅的 Markdown 编辑器，用于写作、记录和文档。它为「只想好好写字」的人而做：没有工具栏、没有状态栏、不需要任何配置；你的文字和文件列表就是全部，标签栏只在你开第二个文档时才出现。
 
-它支持所见即所得、12 个内置主题、富文本复制、智能换行、查找替换、文档大纲、PDF / HTML / Word 导出，并支持 macOS、Windows 和 Linux。
+它支持所见即所得、16 个内置主题、富文本复制、智能换行、查找替换、文档大纲、PDF / HTML / Word 导出，并支持 macOS、Windows 和 Linux。
 
 无论是什么在写这个文件（Claude Code、Codex 这类 AI Agent，一个脚本，或另一个编辑器），ColaMD 都会立刻显示最新内容，不用重开文件，也不用手动刷新。
 
@@ -31,7 +31,7 @@ ColaMD 是一款开源、免费、优雅的 Markdown 编辑器，用于写作、
 
 ## 主题
 
-12 个内置主题，6 浅 6 深，灵感来自 Bear、Notion、iA Writer、Kindle、Solarized、Nord、Gruvbox 和 Dracula。每一个主题都是一份独立的 CSS 文件，放在 [`themes/`](themes/)，附带[自己写主题的说明](themes/README.md)和一份带注释的[模板](themes/template.css)。
+16 个内置主题，10 浅 6 深，灵感来自 Google、Anthropic、LaTeX 学术排版、Bear、Notion、iA Writer、Kindle、Solarized、Nord、Gruvbox 和 Dracula。每一个主题都是一份独立的 CSS 文件，放在 [`themes/`](themes/)，附带[自己写主题的说明](themes/README.md)和一份带注释的[模板](themes/template.css)。
 
 <p align="center">
   <img src="docs/images/theme-swatches.svg" alt="ColaMD 主题" width="92%">
@@ -59,7 +59,7 @@ ColaMD 是一款开源、免费、优雅的 Markdown 编辑器，用于写作、
 
 * **富文本复制**: 复制后粘贴到公众号、微信、邮件等富文本编辑器，格式完整保留。
 
-* **主题**: 12 个内置主题，在浅色和深色环境中专注写作。
+* **主题**: 16 个内置主题，在浅色和深色环境中专注写作。
 
 * **最近文件与会话还原**: 「文件 → 最近打开」直达最近 10 篇文档，启动时自动恢复上次编辑位置。
 

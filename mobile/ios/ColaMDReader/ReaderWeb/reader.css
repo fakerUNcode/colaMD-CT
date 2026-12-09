@@ -83,6 +83,53 @@
   --font-family: "SF Mono", Menlo, Consolas, "PingFang SC", monospace;
 }
 
+:root[data-theme="google"] {
+  --page: #faf9f6;
+  --paper: #faf9f6;
+  --ink: #1f1f1f;
+  --muted: #6e7275;
+  --line: #e3e5e8;
+  --code: #f0f4f9;
+  --accent: #0b57d0;
+  --quote: #1a73e8;
+}
+
+:root[data-theme="anthropic"] {
+  --page: #faf9f5;
+  --paper: #faf9f5;
+  --ink: #141413;
+  --muted: #87867f;
+  --line: #dedcd1;
+  --code: #f5f4ed;
+  --accent: #b54d2b;
+  --quote: #c96442;
+  --font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+}
+
+:root[data-theme="latex-wenkai"] {
+  --page: #ffffff;
+  --paper: #ffffff;
+  --ink: #111111;
+  --muted: #767676;
+  --line: #d8d8d8;
+  --code: #f7f8fa;
+  --accent: #1a4b8c;
+  --quote: #333333;
+  --font-family: "CMU Serif", "Latin Modern Roman", "Times New Roman", "Noto Serif SC", "Songti SC", serif;
+}
+
+:root[data-theme="latex-journal"] {
+  --page: #ffffff;
+  --paper: #ffffff;
+  --ink: #111111;
+  --muted: #737373;
+  --line: #d4d4d4;
+  --code: #f7f8f9;
+  --accent: #164e87;
+  --quote: #444444;
+  --font-family: "CMU Serif", "Latin Modern Roman", "Times New Roman", "Source Han Serif SC", "Noto Serif SC", "Songti SC", serif;
+}
+
 :root[data-theme="solarized-dark"] {
   color-scheme: dark;
   --page: #002b36;

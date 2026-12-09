@@ -21,6 +21,10 @@ const values_secondary = {
 	notion: '#777674',
 	bear: '#767676',
 	writer: '#757571',
+	google: '#444746',
+	anthropic: '#5e5d59',
+	'latex-wenkai': '#4a4a4a',
+	'latex-journal': '#474747',
 	'solarized-dark': '#a4bbc3',
 	nord: '#aebdd4',
 	gruvbox: '#c5b5a5',
@@ -31,6 +35,10 @@ const values_secondary = {
 const values_link = {
 	elegant: '#bc4424',
 	sepia: '#9c5e29',
+	google: '#0b57d0',
+	anthropic: '#b54d2b',
+	'latex-wenkai': '#1a4b8c',
+	'latex-journal': '#164e87',
 	'solarized-dark': '#3093da'
 }
 
@@ -195,4 +203,4 @@ assert.equal(values_direct['bg-color'], values_default['bg-color'])
 assert.equal(values_direct['text-color'], values_default['text-color'])
 assert.equal(values_direct['border-color'], values_default['border-color'])
 
-console.log('Theme color contract passed for 12 built-in and standalone themes.')
+console.log('Theme color contract passed for 16 built-in and standalone themes.')

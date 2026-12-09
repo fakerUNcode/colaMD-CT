@@ -1,6 +1,6 @@
 # ColaMD Themes
 
-ColaMD ships with 12 built-in themes. Every theme below is available as a standalone `.css` file — download it and place it in `~/.colamd/themes/`, or use **Theme > Import Theme** in ColaMD to import directly.
+ColaMD ships with 16 built-in themes. Every theme below is available as a standalone `.css` file — download it and place it in `~/.colamd/themes/`, or use **Theme > Import Theme** in ColaMD to import directly.
 
 See the [theme swatches](https://raw.githubusercontent.com/marswaveai/ColaMD/main/docs/images/theme-swatches.svg) for a visual preview.
 
@@ -14,6 +14,10 @@ See the [theme swatches](https://raw.githubusercontent.com/marswaveai/ColaMD/mai
 | 作家 Writer | [writer.css](writer.css) | iA Writer homage: monospace body, zero decoration. |
 | 熊红 Bear | [bear.css](bear.css) | Crisp white with confident red accent, Bear style. |
 | 羊皮纸 Sepia | [sepia.css](sepia.css) | Kindle / Apple Books warm paper, serif body for long-form reading. |
+| Google | [google.css](google.css) | Warm off-white canvas with soft sky-blue surfaces and Google M3 blue links. |
+| Anthropic | [anthropic.css](anthropic.css) | Warm ivory editorial paper with oat surfaces, terracotta accents, and charcoal code blocks. |
+| LaTeX 文楷 | [latex-wenkai.css](latex-wenkai.css) | Pure white academic paper with LXGW WenKai CJK, centered title, and booktabs three-line tables. |
+| LaTeX 中文期刊 | [latex-journal.css](latex-journal.css) | Pure white Chinese journal layout with crisp Songti body, Kaiti blockquotes, and booktabs tables. |
 
 ## Dark Themes
 

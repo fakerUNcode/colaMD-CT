@@ -616,7 +616,7 @@ async function checkSelectionVisibility(renderer) {
     ['失焦引用内代码', 'quoted_code', 'second_code ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789', 'blur'],
   ]
   const themes = [
-    ...['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']
+    ...['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'google', 'anthropic', 'latex-wenkai', 'latex-journal', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']
       .map(name => ({ name, className: `theme-${name}` })),
     ...readdirSync(join(APP, 'themes')).filter(name => name.endsWith('.css')).sort()
       .map(name => ({ name, className: 'theme-custom', css: readFileSync(join(APP, 'themes', name), 'utf8') })),
@@ -872,7 +872,7 @@ async function checkMermaidRestoration(renderer) {
 async function checkCodeCursor(renderer) {
   await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: true })
   const saved = await evaluate(renderer, 'document.body.className')
-  for (const theme of ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']) {
+  for (const theme of ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'google', 'anthropic', 'latex-wenkai', 'latex-journal', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']) {
     for (const code of [true, false]) {
       await evaluate(renderer, `(() => {
         document.body.className = ${JSON.stringify(`theme-${theme}`)}
@@ -1047,7 +1047,7 @@ async function checkCheatsheet() {
  */
 async function checkQuotedCodeBlock(renderer) {
   const saved = await evaluate(renderer, 'document.body.className')
-  for (const theme of ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']) {
+  for (const theme of ['light', 'dark', 'elegant', 'sepia', 'notion', 'bear', 'writer', 'google', 'anthropic', 'latex-wenkai', 'latex-journal', 'solarized-dark', 'nord', 'gruvbox', 'dracula', 'midnight']) {
     const result = JSON.parse(await evaluate(renderer, `(async () => {
       document.body.className = ${JSON.stringify(`theme-${theme}`)}
       await new Promise((resolve) => setTimeout(resolve, 80))
