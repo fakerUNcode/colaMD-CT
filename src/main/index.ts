@@ -18,6 +18,7 @@ import {
 } from './mac-updater'
 import { EDITOR_COMMANDS } from '../shared/commands'
 import type { ImageMenuRequest } from '../shared/image-syntax'
+import type { TableAlign, TableDensity, TableLayoutValue, TableVAlign } from '../shared/settings-types'
 
 const startupStartedAt = performance.now()
 const startupTraceEnabled = process.env.COLAMD_STARTUP_TRACE === '1'
@@ -3029,6 +3030,7 @@ ipcMain.handle('image:stat', async (_event, url: unknown): Promise<{ size: numbe
 ipcMain.handle('table-context-menu', (event, payload: {
   canMoveRowUp: boolean; canMoveRowDown: boolean; canMoveColLeft: boolean; canMoveColRight: boolean
   canDeleteRow: boolean; canDeleteCol: boolean
+  density?: TableDensity; valign?: TableVAlign; tableAlign?: TableAlign; hasCustomLayout?: boolean
 }) => {
   const win = BrowserWindow.fromWebContents(event.sender)
   if (!win) return
@@ -3040,6 +3042,11 @@ ipcMain.handle('table-context-menu', (event, payload: {
       insertColLeft: '在左侧插入列', insertColRight: '在右侧插入列',
       deleteCol: '删除列', moveColLeft: '左移一列', moveColRight: '右移一列',
       align: '对齐', alignLeft: '左对齐', alignCenter: '居中', alignRight: '右对齐',
+      display: '显示样式（仅渲染）',
+      densityCompact: '紧凑', densityNormal: '标准', densityRelaxed: '宽松',
+      valignTop: '顶部对齐', valignMiddle: '居中对齐', valignBottom: '底部对齐',
+      tableAlignLeft: '表格靠左', tableAlignCenter: '表格居中', tableAlignRight: '表格靠右',
+      equalizeCols: '等分列宽', resetLayout: '重置表格显示尺寸',
       deleteTable: '删除表格',
     }
     : {
@@ -3048,11 +3055,19 @@ ipcMain.handle('table-context-menu', (event, payload: {
       insertColLeft: 'Insert Column Left', insertColRight: 'Insert Column Right',
       deleteCol: 'Delete Column', moveColLeft: 'Move Column Left', moveColRight: 'Move Column Right',
       align: 'Align', alignLeft: 'Left', alignCenter: 'Center', alignRight: 'Right',
+      display: 'Display (View Only)',
+      densityCompact: 'Compact', densityNormal: 'Normal', densityRelaxed: 'Relaxed',
+      valignTop: 'Align Top', valignMiddle: 'Align Middle', valignBottom: 'Align Bottom',
+      tableAlignLeft: 'Table Left', tableAlignCenter: 'Table Center', tableAlignRight: 'Table Right',
+      equalizeCols: 'Distribute Columns Evenly', resetLayout: 'Reset Table Display Size',
       deleteTable: 'Delete Table',
     }
   const action = (id: string): Electron.MenuItemConstructorOptions => ({
     click: () => { if (!win.isDestroyed()) win.webContents.send('table-menu-action', id) },
   })
+  const curDensity: TableDensity = payload.density ?? 'normal'
+  const curVAlign: TableVAlign = payload.valign ?? 'middle'
+  const curTableAlign: TableAlign = payload.tableAlign ?? 'left'
   const menu = Menu.buildFromTemplate([
     { label: `${L.row} / ${L.col}`, enabled: false },
     { type: 'separator' },
@@ -3074,6 +3089,25 @@ ipcMain.handle('table-context-menu', (event, payload: {
         { ...action('alignLeft'), label: L.alignLeft },
         { ...action('alignCenter'), label: L.alignCenter },
         { ...action('alignRight'), label: L.alignRight },
+      ],
+    },
+    {
+      label: L.display,
+      submenu: [
+        { ...action('displayDensityCompact'), label: L.densityCompact, type: 'radio', checked: curDensity === 'compact' },
+        { ...action('displayDensityNormal'), label: L.densityNormal, type: 'radio', checked: curDensity === 'normal' },
+        { ...action('displayDensityRelaxed'), label: L.densityRelaxed, type: 'radio', checked: curDensity === 'relaxed' },
+        { type: 'separator' },
+        { ...action('displayVAlignTop'), label: L.valignTop, type: 'radio', checked: curVAlign === 'top' },
+        { ...action('displayVAlignMiddle'), label: L.valignMiddle, type: 'radio', checked: curVAlign === 'middle' },
+        { ...action('displayVAlignBottom'), label: L.valignBottom, type: 'radio', checked: curVAlign === 'bottom' },
+        { type: 'separator' },
+        { ...action('displayTableAlignLeft'), label: L.tableAlignLeft, type: 'radio', checked: curTableAlign === 'left' },
+        { ...action('displayTableAlignCenter'), label: L.tableAlignCenter, type: 'radio', checked: curTableAlign === 'center' },
+        { ...action('displayTableAlignRight'), label: L.tableAlignRight, type: 'radio', checked: curTableAlign === 'right' },
+        { type: 'separator' },
+        { ...action('displayEqualizeCols'), label: L.equalizeCols },
+        { ...action('displayResetLayout'), label: L.resetLayout, enabled: payload.hasCustomLayout !== false },
       ],
     },
     { type: 'separator' },
@@ -3214,13 +3248,13 @@ ipcMain.handle('image-context-menu', (event, payload: ImageMenuRequest) => {
 // 表格列宽 sidecar：按文档路径分档。列宽是「看的感觉」，不是文档内容，
 // 所以绝不写进 md 文件（那会破坏「文件即所见」的字节纪律），单独存一份。
 const tableWidthsPath = join(app.getPath('userData'), 'table-widths.json')
-let tableWidthsCache: Record<string, Record<string, number[]>> | null = null
+let tableWidthsCache: Record<string, Record<string, TableLayoutValue>> | null = null
 let tableWidthsWriteQueue: Promise<void> = Promise.resolve()
 
-function readTableWidths(): Record<string, Record<string, number[]>> {
+function readTableWidths(): Record<string, Record<string, TableLayoutValue>> {
   if (tableWidthsCache) return tableWidthsCache
   try {
-    const parsed = JSON.parse(readFileSync(tableWidthsPath, 'utf-8')) as Record<string, Record<string, number[]>>
+    const parsed = JSON.parse(readFileSync(tableWidthsPath, 'utf-8')) as Record<string, Record<string, TableLayoutValue>>
     tableWidthsCache = parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
     tableWidthsCache = {}
@@ -3236,7 +3270,7 @@ ipcMain.handle('table:get-widths', (_event, docPath: unknown) => {
 ipcMain.handle('table:save-widths', (_event, docPath: unknown, widths: unknown) => {
   if (typeof docPath !== 'string' || !widths || typeof widths !== 'object') return
   const store = readTableWidths()
-  store[docPath] = widths as Record<string, number[]>
+  store[docPath] = widths as Record<string, TableLayoutValue>
   // 上限 50 份文档：防着一个长期使用者的 sidecar 无限长
   const keys = Object.keys(store)
   if (keys.length > 50) {

@@ -31,7 +31,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     custom: { url: '', fieldName: 'image', headers: {}, responsePath: '' },
   },
   markdown: { looseEmphasis: true, inlineMath: true, highlight: true },
-  table: { rememberWidths: true },
+  table: { rememberWidths: true, defaultDensity: 'normal' },
   keybindings: {},
 }
 
@@ -52,7 +52,12 @@ function sanitizedMarkdown(value: unknown): Partial<MarkdownDialectSettings> {
 function sanitizedTable(value: unknown): Partial<TableSettings> {
   if (!value || typeof value !== 'object') return {}
   const source = value as Record<string, unknown>
-  return typeof source.rememberWidths === 'boolean' ? { rememberWidths: source.rememberWidths } : {}
+  const out: Partial<TableSettings> = {}
+  if (typeof source.rememberWidths === 'boolean') out.rememberWidths = source.rememberWidths
+  if (source.defaultDensity === 'compact' || source.defaultDensity === 'normal' || source.defaultDensity === 'relaxed') {
+    out.defaultDensity = source.defaultDensity
+  }
+  return out
 }
 
 function loadFromDisk(): AppSettings {

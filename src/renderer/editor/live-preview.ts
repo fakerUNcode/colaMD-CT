@@ -225,25 +225,28 @@ export function setMeasureHost(view: EditorView | null): void {
   measureHost = view
 }
 
+export function remeasureView(view: EditorView | null = measureHost): void {
+  if (!view || !view.dom.isConnected) return
+  try {
+    const dom = view.contentDOM
+    dom.style.minHeight = '0'
+    view.requestMeasure({
+      read: () => null,
+      write: () => {
+        if (view.dom.isConnected) dom.style.minHeight = ''
+      },
+    })
+  } catch {
+    // view 已销毁
+  }
+}
+
 function remeasureAfterDraw(): void {
   if (!measureHost || remeasurePending) return
   remeasurePending = true
   requestAnimationFrame(() => {
     remeasurePending = false
-    const view = measureHost
-    if (!view || !view.dom.isConnected) return
-    try {
-      const dom = view.contentDOM
-      dom.style.minHeight = '0'
-      view.requestMeasure({
-        read: () => null,
-        write: () => {
-          dom.style.minHeight = ''
-        },
-      })
-    } catch {
-      // view 已销毁
-    }
+    remeasureView(measureHost)
   })
 }
 
@@ -747,7 +750,7 @@ class TableWidget extends WidgetType {
       && other.marksKey === this.marksKey
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const rows = parseTableCells(this.source)
     const table = document.createElement('table')
     table.className = 'cm-md-table-widget'
@@ -784,7 +787,7 @@ class TableWidget extends WidgetType {
       tbody.appendChild(tr)
     }
     table.appendChild(tbody)
-    attachColumnResize(table, this.source)
+    attachColumnResize(table, this.source, view)
     applyPendingCellFocus(table)
     return table
   }

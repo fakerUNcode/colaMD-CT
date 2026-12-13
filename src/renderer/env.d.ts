@@ -13,4 +13,9 @@ interface Window {
     intercept: (sink: ((request: import('../../shared/image-syntax').ImageMenuRequest) => void) | null) => void
     run: (action: string, from: number, to: number) => boolean
   }
+  /** 表格右键菜单的验收入口（editor.ts 装）：接走菜单请求、直接执行菜单动作。 */
+  __colamdTableMenu?: {
+    intercept: (sink: ((request: import('./editor/table-ops').TableMenuRequest) => void) | null) => void
+    run: (action: string) => boolean
+  }
 }

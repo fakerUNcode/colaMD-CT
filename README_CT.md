@@ -3,7 +3,7 @@
 **ColaMD CT** 是 [ColaMD](https://github.com/marswaveai/ColaMD)（MIT，marswave.ai 出品）的社区增强版：UI 与官方版完全一致，在其「文本优先」架构上补齐了三块 Typora 级能力。 
 
 - 图片工作流：粘贴 / 拖拽 / 命令插入，图床上传（PicGo · GitHub · SM.MS · 自定义 HTTP）或复制到文档目录，失败自动降级本地副本
-- 表格编辑：右键菜单加删行列 / 对齐 / 移动 / 删表，**渲染态单元格就地编辑**，Tab 导航，末格 Tab 加行，表头拖拽调列宽
+- 表格编辑：右键菜单加删行列 / 对齐 / 移动 / 删表 / 显示样式（仅渲染），**渲染态单元格就地编辑**，Tab 导航，末格 Tab 加行，实时拖拽调列宽、表宽与行高（存本机 sidecar，不改 md 源码）
 - 快捷键全家桶：Typora 默认键位全覆盖 + 任意改绑（偏好设置 → 快捷键），菜单与键盘同步生效
 - Windows 标题栏菜单主题化：汉堡按钮弹出**跟主题的自绘菜单**（偏好设置独立成行），快捷键仍由原生菜单注册
 - 「设为默认应用」三平台可用：macOS LaunchServices / Windows 注册表 + 系统设置页 / Linux xdg-mime
@@ -337,4 +337,5 @@ src/renderer/preferences.ts     偏好设置弹窗（按功能分区）
 20. **内置中文字体加粗渲染修复与容器内标题大纲兼容**（2.7.35）：修正 `fonts.css` 中 `LXGW WenKai` 静态字体误标 `500 900` 区间导致 Chromium 禁用合成粗体的缺陷（改为精确 `300`/`400`/`500`），解决羊皮纸/雅致主题下中文 `**加粗**` 与普通正文无异的问题；扩展大纲提取兼容 `1. ##` / `- ###` / `> ##` 容器内标题并过滤引用内代码块注释；新增中文加粗像素墨量与容器标题回归断言
 21. **阶段性完备里程碑：全主题霞鹜文楷、表格与渲染一致性及合法字重规范**（2.8.0）：修复 12 套主题表格内 `<code>`、`<a>`、`<mark>`、`<strong>` 与 HTML `<code>` 渲染缺失/深色黑字问题并全局接入内置 `JetBrains Mono` 等宽字体；全部 12 套内置主题与独立主题统一采用内置 `LXGW WenKai`（霞鹜文楷）；字体粗细设置限定为合法档位（默认 / `300` 细体 / `400` 常规 / `500` 中等）并自动归一化历史非法配置
 22. **新增 4 套预设主题：Google、Anthropic 与双版 LaTeX 风格**（2.8.1）：内置主题扩充至 16 套，新增 `Google`（暖白画布与柔蓝壳层）、`Anthropic`（暖象牙纸与赤陶强调色）、`LaTeX 文楷`（纯白纸面 + 霞鹜文楷 + `booktabs` 三线表）与 `LaTeX 中文期刊`（纯白纸面 + 舒适期刊宋体与引文楷体 + `booktabs` 三线表），同步更新独立主题文件、桌面端双菜单、Web 预览、iOS 阅读器与主题验收矩阵
-23. 回归（一条一条跑，不要并行）：`verify:markdown`、`verify:source-mode`（198）、`verify:list`（43）、`verify:themes`、`verify:table-ops`（60）、`verify:syntax`（198）、`verify:reveal-search`（118）、`verify:commands`（31）、`verify:table-cells`（75）、`verify:image-menu`（24）、`verify:image-render`（20）、`verify:image-controls`（10）、`verify:mac-updater`（6）、`verify:v2731`、`verify:keybindings`（27）、`verify:outline`（7）、`verify:math-click`（5）、`verify:menu-parity`、`verify:startup-updates`（28）
+23. **仅软件内渲染的实时表格列宽、表宽、行高与显示样式调节**（2.8.2）：支持拖拽表头把手/单元格边界调列宽、末列右缘调表宽、行底缘调行高，`Esc` 取消、双击边界还原、右键「显示样式（仅渲染）」菜单调节密度/垂直对齐/表格位置/等分/重置；布局存本机 sidecar 不改写 `.md` 源码，HTML 导出自动剥离临时排版属性
+24. 回归（一条一条跑，不要并行）：`verify:markdown`、`verify:source-mode`（198）、`verify:list`（43）、`verify:themes`、`verify:table-ops`（60）、`verify:table-resize`（25）、`verify:syntax`（198）、`verify:reveal-search`（118）、`verify:commands`（31）、`verify:table-cells`（75）、`verify:image-menu`（24）、`verify:image-render`（20）、`verify:image-controls`（10）、`verify:mac-updater`（6）、`verify:v2731`、`verify:keybindings`（27）、`verify:outline`（7）、`verify:math-click`（5）、`verify:menu-parity`、`verify:startup-updates`（28）

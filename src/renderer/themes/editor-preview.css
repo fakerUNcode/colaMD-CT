@@ -326,8 +326,71 @@
 .cm-content .cm-md-table-widget th,
 .cm-content .cm-md-table-widget td {
   border: 1px solid var(--border-color);
-  padding: 8px 12px;
+  padding: var(--cm-row-pad-y, var(--cm-table-pad-y, 8px)) var(--cm-table-pad-x, 12px);
+  line-height: var(--cm-row-line-height, inherit);
   text-align: left;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-cols-sized {
+  table-layout: fixed;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-cols-sized th,
+.cm-content .cm-md-table-widget.cm-md-table-cols-sized td {
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+/* 表格显示密度（全局默认可由单表覆盖，均仅作用于软件内渲染） */
+body.colamd-table-density-compact .cm-content .cm-md-table-widget {
+  --cm-table-pad-y: 4px;
+  --cm-table-pad-x: 8px;
+}
+
+body.colamd-table-density-relaxed .cm-content .cm-md-table-widget {
+  --cm-table-pad-y: 12px;
+  --cm-table-pad-x: 16px;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-density-compact {
+  --cm-table-pad-y: 4px;
+  --cm-table-pad-x: 8px;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-density-normal {
+  --cm-table-pad-y: 8px;
+  --cm-table-pad-x: 12px;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-density-relaxed {
+  --cm-table-pad-y: 12px;
+  --cm-table-pad-x: 16px;
+}
+
+/* 单表垂直对齐与水平位置（仅设左右 margin，保持上下 margin 严格为 0） */
+.cm-content .cm-md-table-widget.cm-md-table-valign-top th,
+.cm-content .cm-md-table-widget.cm-md-table-valign-top td {
+  vertical-align: top;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-valign-middle th,
+.cm-content .cm-md-table-widget.cm-md-table-valign-middle td {
+  vertical-align: middle;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-valign-bottom th,
+.cm-content .cm-md-table-widget.cm-md-table-valign-bottom td {
+  vertical-align: bottom;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-align-center {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.cm-content .cm-md-table-widget.cm-md-table-align-right {
+  margin-left: auto;
+  margin-right: 0;
 }
 
 .cm-content .cm-md-table-widget th {
@@ -453,6 +516,49 @@
   width: 2px;
   border-radius: 1px;
   background: var(--link-color);
+}
+
+/* 表格边框拖拽实时辅助线与尺寸浮标（挂在 body，不污染表格 DOM） */
+.cm-md-table-resize-guide {
+  position: fixed;
+  z-index: 4500;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--link-color) 50%, transparent);
+}
+
+.cm-md-table-resize-guide.active {
+  background: var(--link-color);
+}
+
+.cm-md-table-resize-hud {
+  position: fixed;
+  z-index: 4600;
+  pointer-events: none;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--text-color) 12%, transparent);
+}
+
+body.cm-md-table-resizing {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.cm-md-table-resizing-col,
+body.cm-md-table-resizing-col * {
+  cursor: col-resize !important;
+}
+
+body.cm-md-table-resizing-row,
+body.cm-md-table-resizing-row * {
+  cursor: row-resize !important;
 }
 
 /* ======= 分隔线 ======= */

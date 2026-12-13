@@ -22,7 +22,7 @@ import {
 } from './editor/image-input'
 import { loadTableWidthsFor, runTableMenuAction, setRememberTableWidths, type TableAction } from './editor/table-ops'
 import { applyImageMenuAction } from './editor/image-info'
-import { primeDialect, setDialectEffect } from './editor/live-preview'
+import { primeDialect, remeasureView, setDialectEffect } from './editor/live-preview'
 import { setupAppMenu, bindModuleButtons, refreshCustomThemes, MENU_MODULES } from './app-menu'
 import { mergeAccelerators } from '../shared/commands'
 import type { AppSettings } from '../shared/settings-types'
@@ -2375,6 +2375,9 @@ async function init(): Promise<void> {
   const applyDialectSettings = (settings: AppSettings): void => {
     primeDialect(settings.markdown)
     setRememberTableWidths(settings.table?.rememberWidths ?? true)
+    const density = settings.table?.defaultDensity ?? 'normal'
+    document.body.classList.toggle('colamd-table-density-compact', density === 'compact')
+    document.body.classList.toggle('colamd-table-density-relaxed', density === 'relaxed')
     const nextInlineMath = settings.markdown?.inlineMath ?? true
     const nextLoose = settings.markdown?.looseEmphasis ?? true
     const outlineDialectChanged =
@@ -2387,6 +2390,7 @@ async function init(): Promise<void> {
         inlineMath: nextInlineMath,
         highlight: settings.markdown?.highlight ?? true,
       }) })
+      remeasureView(view)
     }
     if (outlineDialectChanged && outlineVisible()) renderOutline()
   }
