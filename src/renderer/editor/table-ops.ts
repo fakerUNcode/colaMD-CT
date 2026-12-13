@@ -17,7 +17,8 @@ import { keymap, type EditorView } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
 import { Prec, type EditorState } from '@codemirror/state'
 import { commitCellSource, renderCell, renderCellEditable, cellMapOf } from './cell-inline'
-import { dialectField, documentFileUrlField } from './live-preview'
+import { dialectField, documentFileUrlField, remeasureView } from './live-preview'
+import type { TableAlign, TableDensity, TableLayoutEntry, TableLayoutValue, TableVAlign } from '../../shared/settings-types'
 
 export type ColumnAlign = 'left' | 'center' | 'right' | 'default'
 
@@ -242,6 +243,25 @@ export type TableAction =
   | 'insertRowAbove' | 'insertRowBelow' | 'insertColLeft' | 'insertColRight'
   | 'deleteRow' | 'deleteCol' | 'moveRowUp' | 'moveRowDown' | 'moveColLeft' | 'moveColRight'
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'deleteTable'
+  | 'displayDensityCompact' | 'displayDensityNormal' | 'displayDensityRelaxed'
+  | 'displayVAlignTop' | 'displayVAlignMiddle' | 'displayVAlignBottom'
+  | 'displayTableAlignLeft' | 'displayTableAlignCenter' | 'displayTableAlignRight'
+  | 'displayEqualizeCols' | 'displayResetLayout'
+
+export interface TableMenuRequest {
+  range: TableRange
+  location: CellLocation
+  canMoveRowUp: boolean
+  canMoveRowDown: boolean
+  canMoveColLeft: boolean
+  canMoveColRight: boolean
+  canDeleteRow: boolean
+  canDeleteCol: boolean
+  density: TableDensity
+  valign: TableVAlign
+  tableAlign: TableAlign
+  hasCustomLayout: boolean
+}
 
 /** 把 model 重写回文档。caretOutside=true（默认，右键菜单/渲染态提交）时光标落在
  * 表格外——表格保持渲染；false（源码态键盘流）时光标落进 (row, col) 格。 */
@@ -282,7 +302,8 @@ export function runTableAction(
   action: TableAction,
   caretOutside = true,
 ): boolean {
-  const model = parseTableModel(view.state.doc.sliceString(range.from, range.to))
+  const rawSource = view.state.doc.sliceString(range.from, range.to)
+  const model = parseTableModel(rawSource)
   if (!model) return false
   const { row, col } = location
   const emptyRow = () => model.aligns.map(() => '')
@@ -290,34 +311,42 @@ export function runTableAction(
   switch (action) {
     case 'insertRowAbove':
       model.rows.splice(row, 0, emptyRow())
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row, col, caretOutside)
     case 'insertRowBelow':
       model.rows.splice(row + 1, 0, emptyRow())
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row + 1, col, caretOutside)
     case 'insertColLeft':
       for (const tableRow of model.rows) tableRow.splice(col, 0, '')
       model.aligns.splice(col, 0, model.aligns[col] ?? 'left')
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row, col, caretOutside)
     case 'insertColRight':
       for (const tableRow of model.rows) tableRow.splice(col + 1, 0, '')
       model.aligns.splice(col + 1, 0, model.aligns[col] ?? 'left')
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row, col + 1, caretOutside)
     case 'deleteRow':
       if (model.rows.length <= 1) return false // 表头不许删光：那等于删表
       model.rows.splice(row, 1)
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, Math.max(0, row - 1), col, caretOutside)
     case 'deleteCol':
       if (model.aligns.length <= 1) return false
       for (const tableRow of model.rows) tableRow.splice(col, 1)
       model.aligns.splice(col, 1)
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row, Math.min(col, model.aligns.length - 1), caretOutside)
     case 'moveRowUp':
       if (row <= 1) return false // 表头(0)不动；正文第一行没有「上」
       ;[model.rows[row - 1], model.rows[row]] = [model.rows[row], model.rows[row - 1]]
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row - 1, col, caretOutside)
     case 'moveRowDown':
       if (row >= model.rows.length - 1) return false
       ;[model.rows[row + 1], model.rows[row]] = [model.rows[row], model.rows[row + 1]]
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row + 1, col, caretOutside)
     case 'moveColLeft':
       if (col <= 0) return false
@@ -325,6 +354,7 @@ export function runTableAction(
         ;[tableRow[col - 1], tableRow[col]] = [tableRow[col], tableRow[col - 1]]
       }
       ;[model.aligns[col - 1], model.aligns[col]] = [model.aligns[col], model.aligns[col - 1]]
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row, col - 1, caretOutside)
     case 'moveColRight':
       if (col >= model.aligns.length - 1) return false
@@ -332,6 +362,7 @@ export function runTableAction(
         ;[tableRow[col + 1], tableRow[col]] = [tableRow[col], tableRow[col + 1]]
       }
       ;[model.aligns[col + 1], model.aligns[col]] = [model.aligns[col], model.aligns[col + 1]]
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       return applyModel(view, range, model, row, col + 1, caretOutside)
     case 'alignLeft':
     case 'alignCenter':
@@ -341,6 +372,7 @@ export function runTableAction(
       return applyModel(view, range, model, row, col, caretOutside)
     }
     case 'deleteTable': {
+      migrateLayoutOnTableAction(rawSource, model, location, action)
       // 连同表格首行容器前缀与后面的换行一起清掉，免得留下孤立 `> ` 或空行壳
       const doc = view.state.doc
       const firstLine = doc.lineAt(range.from)
@@ -351,6 +383,8 @@ export function runTableAction(
       view.dispatch({ changes: { from: deleteFrom, to, insert: '' }, userEvent: 'delete.selection' })
       return true
     }
+    default:
+      return false
   }
 }
 
@@ -369,20 +403,49 @@ function appendRow(view: EditorView, range: TableRange, location: CellLocation):
 interface TableMenuTarget {
   range: TableRange
   location: CellLocation
+  source: string
 }
 
 let lastMenuTarget: TableMenuTarget | null = null
+let tableMenuSink: ((request: TableMenuRequest) => void) | null = null
+
+export function setTableMenuSink(sink: ((request: TableMenuRequest) => void) | null): void {
+  tableMenuSink = sink
+}
 
 /** editor.ts 的 contextmenu 处理器调用：记下右键目标并请主进程弹菜单。 */
-export function openTableContextMenu(range: TableRange, location: CellLocation): void {
-  lastMenuTarget = { range, location }
-  void window.electronAPI?.showTableContextMenu({
+export function openTableContextMenu(range: TableRange, location: CellLocation, source = ''): void {
+  lastMenuTarget = { range, location, source }
+  const entry = rememberTableWidths && source ? sessionLayouts.get(tableWidthKey(source)) : undefined
+  const request: TableMenuRequest = {
+    range,
+    location,
     canMoveRowUp: location.row > 1,
     canMoveRowDown: location.row < location.rowCount - 1,
     canMoveColLeft: location.col > 0,
     canMoveColRight: location.col < location.colCount - 1,
     canDeleteRow: location.rowCount > 1,
     canDeleteCol: location.colCount > 1,
+    density: entry?.density ?? 'normal',
+    valign: entry?.valign ?? 'middle',
+    tableAlign: entry?.align ?? 'left',
+    hasCustomLayout: Boolean(entry),
+  }
+  if (tableMenuSink) {
+    tableMenuSink(request)
+    return
+  }
+  void window.electronAPI?.showTableContextMenu({
+    canMoveRowUp: request.canMoveRowUp,
+    canMoveRowDown: request.canMoveRowDown,
+    canMoveColLeft: request.canMoveColLeft,
+    canMoveColRight: request.canMoveColRight,
+    canDeleteRow: request.canDeleteRow,
+    canDeleteCol: request.canDeleteCol,
+    density: request.density,
+    valign: request.valign,
+    tableAlign: request.tableAlign,
+    hasCustomLayout: request.hasCustomLayout,
   })
 }
 
@@ -395,7 +458,12 @@ export function runTableMenuAction(view: EditorView, action: TableAction): boole
   // 文档若真的变了（不该发生），宁可不动也别在错的地方下刀。
   const current = tableRangeAt(view.state, target.range.from)
   if (!current || current.from !== target.range.from || current.to !== target.range.to) return false
-  if (!parseTableModel(view.state.doc.sliceString(current.from, current.to))) return false
+  const source = view.state.doc.sliceString(current.from, current.to)
+  const model = parseTableModel(source)
+  if (!model) return false
+  if (isDisplayTableAction(action)) {
+    return applyDisplayTableAction(view, current, source, model.aligns.length, action)
+  }
   return runTableAction(view, current, target.location, action)
 }
 
@@ -689,13 +757,20 @@ export function commitCellEdit(next: { row: number; col: number } | null): void 
   edit.td.removeAttribute('contenteditable')
   edit.td.classList.remove('cm-md-cell-editing')
   const wasRevealed = edit.td.dataset.ctRevealed === '1'
-  const model = parseTableModel(edit.view.state.doc.sliceString(edit.from, edit.to))
+  const rawSource = edit.view.state.doc.sliceString(edit.from, edit.to)
+  const model = parseTableModel(rawSource)
   if (model && model.rows[edit.row]) {
     const before = model.rows[edit.row][edit.col]
     const text = commitCellSource(edit.td, before)
     delete edit.td.dataset.ctRevealed
     if (text !== null && text !== before) {
       model.rows[edit.row][edit.col] = text
+      if (edit.row === 0) {
+        const oldKey = tableWidthKey(rawSource)
+        const nextHeader = serializeTableModel({ rows: [model.rows[0]], aligns: model.aligns })
+        const newKey = tableWidthKey(nextHeader)
+        migrateLayoutKey(oldKey, newKey)
+      }
       if (next) pendingCellFocus = { view: edit.view, row: next.row, col: next.col }
       applyModel(edit.view, { from: edit.from, to: edit.to }, model, edit.row, edit.col)
       return // 重建后的 toDOM → applyPendingCellFocus（下一帧）接手
@@ -936,39 +1011,227 @@ function isChineseRenderer(): boolean {
   return navigator.language.toLowerCase().startsWith('zh')
 }
 
-// ─── 列宽拖拽（session + sidecar 持久化）─────────────────────────────────────
+// ─── 表格渲染尺寸与样式（仅软件内渲染 + session/sidecar 持久化）──────────────
 
-/** contentKey → 每列宽度百分比。整个会话共享（多窗口同文档取同一份）。 */
-const sessionWidths = new Map<string, number[]>()
+const MIN_COL_PCT = 5
+const MIN_COL_PX = 48
+const MIN_ROW_PX = 24
+const MAX_ROW_PX = 480
+const MIN_TABLE_PCT = 25
+const BORDER_HIT_PX = 4
+const EDITING_BORDER_HIT_PX = 3
+
+/** contentKey → 表格渲染态布局（列宽 / 行高 / 表宽 / 密度 / 对齐）。不触碰 md 文件。 */
+const sessionLayouts = new Map<string, TableLayoutEntry>()
 let widthsDirty = false
-/** 宽度属于哪个文档。换文档前先按**旧**路径落盘，避免记到新文档头上。 */
+/** 布局属于哪个文档。换文档前先按**旧**路径落盘，避免记到新文档头上。 */
 let widthsDocPath: string | null = null
-/** 偏好设置 → 表格 → 记住列宽。关掉后不再加载/套用/落盘 sidecar。 */
+/** 偏好设置 → 表格 → 记住表格列宽与样式。关掉后不再加载/套用/落盘 sidecar。 */
 let rememberTableWidths = true
+/** 最近挂载过 TableWidget 的视图：用于异步读盘或切换设置后回填已渲染表格并 requestMeasure。 */
+let lastAttachedView: EditorView | null = null
 
 export function setRememberTableWidths(on: boolean): void {
+  const prev = rememberTableWidths
   rememberTableWidths = on
-  // 关掉即刻生效：现有存档从本会话撤下，重建后的表格回到等宽
-  if (!on) sessionWidths.clear()
+  if (!on) {
+    sessionLayouts.clear()
+    reapplyMountedTableLayouts()
+    return
+  }
+  if (!prev && widthsDocPath) {
+    loadTableWidthsFor(widthsDocPath)
+  }
 }
 
-/** 表格的稳定键：表头行内容 + 列数。改单元格内容不丢列宽，改表头才会重置。 */
+/** 表格的稳定键：按未对齐的纯表头格内容 + 列数算哈希。
+ * 改单元格正文导致整表重对齐空格时，key 依然稳定不丢列宽/行高。 */
 export function tableWidthKey(source: string): string {
   const firstLine = stripTableLinePrefix(source.split('\n', 1)[0] ?? '').trim()
+  const cells = splitRow(firstLine)
+  const normalized = cells.join('\u0000')
   let hash = 5381
-  for (let i = 0; i < firstLine.length; i++) hash = ((hash << 5) + hash + firstLine.charCodeAt(i)) | 0
-  const cols = Math.max(0, splitRow(firstLine).length)
-  return `${(hash >>> 0).toString(36)}:${cols}`
+  for (let i = 0; i < normalized.length; i++) hash = ((hash << 5) + hash + normalized.charCodeAt(i)) | 0
+  return `${(hash >>> 0).toString(36)}:${cells.length}`
+}
+
+function normalizeColPercents(values: number[]): number[] {
+  const clamped = values.map((v) => (Number.isFinite(v) ? Math.max(MIN_COL_PCT, v) : 100 / Math.max(1, values.length)))
+  const total = clamped.reduce((sum, v) => sum + v, 0) || 1
+  return clamped.map((v) => Math.round((v / total) * 1000) / 10)
+}
+
+function sanitizeLayoutEntry(raw: unknown): TableLayoutEntry | null {
+  if (Array.isArray(raw)) {
+    if (raw.length === 0 || !raw.every((v) => typeof v === 'number' && Number.isFinite(v))) return null
+    return { cols: normalizeColPercents(raw) }
+  }
+  if (!raw || typeof raw !== 'object') return null
+  const src = raw as Record<string, unknown>
+  const out: TableLayoutEntry = {}
+
+  if (Array.isArray(src.cols) && src.cols.length > 0 && src.cols.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    out.cols = normalizeColPercents(src.cols as number[])
+  }
+  if (src.rows && typeof src.rows === 'object' && !Array.isArray(src.rows)) {
+    const rows: Record<string, number> = {}
+    for (const [k, v] of Object.entries(src.rows as Record<string, unknown>)) {
+      if (/^\d+$/.test(k) && typeof v === 'number' && Number.isFinite(v)) {
+        rows[k] = Math.round(Math.min(MAX_ROW_PX, Math.max(MIN_ROW_PX, v)))
+      }
+    }
+    if (Object.keys(rows).length > 0) out.rows = rows
+  }
+  if (typeof src.tableWidth === 'number' && Number.isFinite(src.tableWidth)) {
+    const clamped = Math.round(Math.min(100, Math.max(MIN_TABLE_PCT, src.tableWidth)) * 10) / 10
+    if (clamped < 99.5) out.tableWidth = clamped
+  }
+  if (src.density === 'compact' || src.density === 'normal' || src.density === 'relaxed') {
+    if (src.density !== 'normal') out.density = src.density
+  }
+  if (src.valign === 'top' || src.valign === 'middle' || src.valign === 'bottom') {
+    if (src.valign !== 'middle') out.valign = src.valign
+  }
+  if (src.align === 'left' || src.align === 'center' || src.align === 'right') {
+    if (src.align !== 'left') out.align = src.align
+  }
+
+  return Object.keys(out).length > 0 ? out : null
+}
+
+function serializeLayoutsForDisk(): Record<string, TableLayoutValue> {
+  const result: Record<string, TableLayoutValue> = {}
+  for (const [key, entry] of sessionLayouts.entries()) {
+    const clean = sanitizeLayoutEntry(entry)
+    if (clean) result[key] = clean
+  }
+  return result
 }
 
 export function widthsForKey(key: string): number[] | undefined {
-  return sessionWidths.get(key)
+  return sessionLayouts.get(key)?.cols
 }
 
-function saveWidths(key: string, widths: number[]): void {
-  sessionWidths.set(key, widths)
+function getLayout(key: string): TableLayoutEntry | undefined {
+  return sessionLayouts.get(key)
+}
+
+function saveLayout(key: string, entry: TableLayoutEntry | null): void {
+  const clean = entry ? sanitizeLayoutEntry(entry) : null
+  if (clean) sessionLayouts.set(key, clean)
+  else sessionLayouts.delete(key)
+  if (!rememberTableWidths) return
   widthsDirty = true
   scheduleWidthsPersist()
+}
+
+function updateLayout(key: string, mutator: (draft: TableLayoutEntry) => void): TableLayoutEntry | null {
+  const current = sessionLayouts.get(key)
+  const draft: TableLayoutEntry = {
+    ...(current ?? {}),
+    ...(current?.cols ? { cols: [...current.cols] } : {}),
+    ...(current?.rows ? { rows: { ...current.rows } } : {}),
+  }
+  mutator(draft)
+  const clean = sanitizeLayoutEntry(draft)
+  saveLayout(key, clean)
+  return clean
+}
+
+function migrateLayoutKey(oldKey: string, newKey: string): void {
+  if (!oldKey || !newKey || oldKey === newKey) return
+  const existing = sessionLayouts.get(oldKey)
+  if (!existing) return
+  sessionLayouts.delete(oldKey)
+  sessionLayouts.set(newKey, existing)
+  if (rememberTableWidths) {
+    widthsDirty = true
+    scheduleWidthsPersist()
+  }
+}
+
+function migrateLayoutOnTableAction(
+  oldSource: string,
+  newModel: TableModel,
+  location: CellLocation,
+  action: TableAction,
+): void {
+  const oldKey = tableWidthKey(oldSource)
+  const existing = sessionLayouts.get(oldKey)
+  if (!existing) return
+
+  if (action === 'deleteTable') {
+    saveLayout(oldKey, null)
+    return
+  }
+
+  const nextEntry: TableLayoutEntry = {
+    ...existing,
+    ...(existing.cols ? { cols: [...existing.cols] } : {}),
+    ...(existing.rows ? { rows: { ...existing.rows } } : {}),
+  }
+
+  if (nextEntry.rows) {
+    const shifted: Record<string, number> = {}
+    if (action === 'insertRowAbove' || action === 'insertRowBelow') {
+      const insertAt = action === 'insertRowAbove' ? location.row : location.row + 1
+      for (const [k, h] of Object.entries(nextEntry.rows)) {
+        const idx = Number(k)
+        shifted[String(idx >= insertAt ? idx + 1 : idx)] = h
+      }
+      nextEntry.rows = shifted
+    } else if (action === 'deleteRow') {
+      for (const [k, h] of Object.entries(nextEntry.rows)) {
+        const idx = Number(k)
+        if (idx === location.row) continue
+        shifted[String(idx > location.row ? idx - 1 : idx)] = h
+      }
+      nextEntry.rows = shifted
+    } else if (action === 'moveRowUp' && location.row > 1) {
+      const a = nextEntry.rows[String(location.row)]
+      const b = nextEntry.rows[String(location.row - 1)]
+      if (b !== undefined) nextEntry.rows[String(location.row)] = b
+      else delete nextEntry.rows[String(location.row)]
+      if (a !== undefined) nextEntry.rows[String(location.row - 1)] = a
+      else delete nextEntry.rows[String(location.row - 1)]
+    } else if (action === 'moveRowDown' && location.row < location.rowCount - 1) {
+      const a = nextEntry.rows[String(location.row)]
+      const b = nextEntry.rows[String(location.row + 1)]
+      if (b !== undefined) nextEntry.rows[String(location.row)] = b
+      else delete nextEntry.rows[String(location.row)]
+      if (a !== undefined) nextEntry.rows[String(location.row + 1)] = a
+      else delete nextEntry.rows[String(location.row + 1)]
+    }
+  }
+
+  if (nextEntry.cols) {
+    if (action === 'insertColLeft' || action === 'insertColRight') {
+      const insertAt = action === 'insertColLeft' ? location.col : location.col + 1
+      const fresh = 100 / Math.max(1, newModel.aligns.length)
+      nextEntry.cols.splice(insertAt, 0, fresh)
+      nextEntry.cols = normalizeColPercents(nextEntry.cols)
+    } else if (action === 'deleteCol') {
+      if (location.col >= 0 && location.col < nextEntry.cols.length) {
+        nextEntry.cols.splice(location.col, 1)
+        nextEntry.cols = nextEntry.cols.length > 0 ? normalizeColPercents(nextEntry.cols) : undefined
+      }
+    } else if (action === 'moveColLeft' && location.col > 0 && location.col < nextEntry.cols.length) {
+      ;[nextEntry.cols[location.col - 1], nextEntry.cols[location.col]] = [
+        nextEntry.cols[location.col],
+        nextEntry.cols[location.col - 1],
+      ]
+    } else if (action === 'moveColRight' && location.col < nextEntry.cols.length - 1) {
+      ;[nextEntry.cols[location.col + 1], nextEntry.cols[location.col]] = [
+        nextEntry.cols[location.col],
+        nextEntry.cols[location.col + 1],
+      ]
+    }
+  }
+
+  const nextHeader = serializeTableModel({ rows: [newModel.rows[0]], aligns: newModel.aligns })
+  const newKey = tableWidthKey(nextHeader)
+  if (newKey !== oldKey) sessionLayouts.delete(oldKey)
+  saveLayout(newKey, nextEntry)
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null
@@ -978,7 +1241,7 @@ function scheduleWidthsPersist(): void {
     persistTimer = null
     if (!widthsDirty) return
     widthsDirty = false
-    void window.electronAPI?.saveTableWidths(widthsDocPath, Object.fromEntries(sessionWidths))
+    void window.electronAPI?.saveTableWidths(widthsDocPath, serializeLayoutsForDisk())
   }, 800)
 }
 
@@ -987,18 +1250,19 @@ export function loadTableWidthsFor(path: string | null): void {
   flushWidths()
   widthsDocPath = path
   if (!rememberTableWidths || !path || !window.electronAPI?.getTableWidths) {
-    sessionWidths.clear()
+    sessionLayouts.clear()
+    reapplyMountedTableLayouts()
     return
   }
   void window.electronAPI.getTableWidths(path).then((stored) => {
     // 装载期间用户可能又切了文档：只认还停在同一个文档时的结果
     if (widthsDocPath !== path) return
-    sessionWidths.clear()
-    for (const [key, widths] of Object.entries(stored ?? {})) {
-      if (Array.isArray(widths) && widths.every((w) => typeof w === 'number')) {
-        sessionWidths.set(key, widths.map((w) => Math.min(95, Math.max(5, w))))
-      }
+    sessionLayouts.clear()
+    for (const [key, raw] of Object.entries(stored ?? {})) {
+      const clean = sanitizeLayoutEntry(raw)
+      if (clean) sessionLayouts.set(key, clean)
     }
+    reapplyMountedTableLayouts()
   })
 }
 
@@ -1009,30 +1273,527 @@ function flushWidths(): void {
   }
   if (!widthsDirty) return
   widthsDirty = false
-  void window.electronAPI?.saveTableWidths(widthsDocPath, Object.fromEntries(sessionWidths))
+  void window.electronAPI?.saveTableWidths(widthsDocPath, serializeLayoutsForDisk())
+}
+
+function applyRowHeight(tr: HTMLTableRowElement, heightPx: number | null): void {
+  if (heightPx === null || !Number.isFinite(heightPx)) {
+    tr.style.removeProperty('height')
+    tr.style.removeProperty('--cm-row-pad-y')
+    tr.style.removeProperty('--cm-row-line-height')
+    delete tr.dataset.ctRowHeight
+    return
+  }
+  const clamped = Math.round(Math.min(MAX_ROW_PX, Math.max(MIN_ROW_PX, heightPx)))
+  tr.style.height = `${clamped}px`
+  tr.dataset.ctRowHeight = String(clamped)
+  // 当目标行高小于默认行高（~42px）时，同步收紧单元格上下内边距与行高，使其可真实压矮至 24px
+  if (clamped < 42) {
+    const lineH = Math.max(16, Math.min(26, clamped - 6))
+    const padY = Math.max(1, Math.floor((clamped - lineH - 2) / 2))
+    tr.style.setProperty('--cm-row-pad-y', `${padY}px`)
+    tr.style.setProperty('--cm-row-line-height', `${lineH}px`)
+  } else {
+    tr.style.removeProperty('--cm-row-pad-y')
+    tr.style.removeProperty('--cm-row-line-height')
+  }
+}
+
+function ensureColgroup(table: HTMLTableElement, colCount: number): HTMLTableColElement[] {
+  let colgroup = table.querySelector('colgroup')
+  if (!colgroup) {
+    colgroup = document.createElement('colgroup')
+    table.insertBefore(colgroup, table.firstChild)
+  }
+  while (colgroup.children.length < colCount) colgroup.appendChild(document.createElement('col'))
+  while (colgroup.children.length > colCount) colgroup.lastElementChild?.remove()
+  return Array.from(colgroup.children) as HTMLTableColElement[]
+}
+
+function applyTableLayout(table: HTMLTableElement, colCount: number, entry?: TableLayoutEntry | null): void {
+  const cols = ensureColgroup(table, colCount)
+  const hasCols = Boolean(entry?.cols && entry.cols.length === colCount)
+  table.classList.toggle('cm-md-table-cols-sized', hasCols)
+  if (hasCols && entry?.cols) {
+    entry.cols.forEach((pct, c) => { cols[c].style.width = `${pct}%` })
+  } else {
+    cols.forEach((col) => { col.style.removeProperty('width') })
+  }
+
+  if (entry?.tableWidth && entry.tableWidth < 99.5) {
+    table.style.width = `${entry.tableWidth}%`
+  } else {
+    table.style.removeProperty('width')
+  }
+
+  const trs = Array.from(table.querySelectorAll('tr'))
+  trs.forEach((tr, rowIndex) => {
+    const h = entry?.rows?.[String(rowIndex)]
+    applyRowHeight(tr, typeof h === 'number' ? h : null)
+  })
+
+  table.classList.toggle('cm-md-table-density-compact', entry?.density === 'compact')
+  table.classList.toggle('cm-md-table-density-normal', entry?.density === 'normal')
+  table.classList.toggle('cm-md-table-density-relaxed', entry?.density === 'relaxed')
+
+  table.classList.toggle('cm-md-table-valign-top', entry?.valign === 'top')
+  table.classList.toggle('cm-md-table-valign-middle', entry?.valign === 'middle')
+  table.classList.toggle('cm-md-table-valign-bottom', entry?.valign === 'bottom')
+
+  table.classList.toggle('cm-md-table-align-left', entry?.align === 'left')
+  table.classList.toggle('cm-md-table-align-center', entry?.align === 'center')
+  table.classList.toggle('cm-md-table-align-right', entry?.align === 'right')
+}
+
+function reapplyMountedTableLayouts(): void {
+  const tables = document.querySelectorAll<HTMLTableElement>('#editor .cm-md-table-widget[data-ct-table-key]')
+  for (const table of tables) {
+    const key = table.dataset.ctTableKey
+    const colCount = Number(table.dataset.ctColCount)
+    if (!key || !Number.isFinite(colCount) || colCount <= 0) continue
+    const entry = rememberTableWidths ? getLayout(key) : undefined
+    applyTableLayout(table, colCount, entry)
+  }
+  lastAttachedView && remeasureView(lastAttachedView)
+}
+
+function isDisplayTableAction(action: TableAction): boolean {
+  return action.startsWith('display')
+}
+
+function applyDisplayTableAction(
+  view: EditorView,
+  range: TableRange,
+  source: string,
+  colCount: number,
+  action: TableAction,
+): boolean {
+  const key = tableWidthKey(source)
+  let nextEntry: TableLayoutEntry | null = null
+  if (action === 'displayResetLayout') {
+    saveLayout(key, null)
+    nextEntry = null
+  } else {
+    nextEntry = updateLayout(key, (draft) => {
+      switch (action) {
+        case 'displayDensityCompact': draft.density = 'compact'; break
+        case 'displayDensityNormal': delete draft.density; break
+        case 'displayDensityRelaxed': draft.density = 'relaxed'; break
+        case 'displayVAlignTop': draft.valign = 'top'; break
+        case 'displayVAlignMiddle': delete draft.valign; break
+        case 'displayVAlignBottom': draft.valign = 'bottom'; break
+        case 'displayTableAlignLeft': delete draft.align; break
+        case 'displayTableAlignCenter': draft.align = 'center'; break
+        case 'displayTableAlignRight': draft.align = 'right'; break
+        case 'displayEqualizeCols':
+          draft.cols = normalizeColPercents(Array.from({ length: colCount }, () => 100 / Math.max(1, colCount)))
+          break
+      }
+    })
+  }
+  const mounted = document.querySelector<HTMLTableElement>(`.cm-md-table-widget[data-source-from="${range.from}"]`)
+  if (mounted) applyTableLayout(mounted, colCount, nextEntry)
+  remeasureView(view)
+  return true
+}
+
+// ─── 实时拖拽辅助线与 HUD（外部浮层，不进表格 DOM）────────────────────────
+
+let guideEl: HTMLDivElement | null = null
+let hudEl: HTMLDivElement | null = null
+let activeDragStop: (() => void) | null = null
+const scrollHooked = new WeakSet<Element>()
+
+function ensureOverlayNodes(): { guide: HTMLDivElement; hud: HTMLDivElement } {
+  if (!guideEl || !guideEl.isConnected) {
+    guideEl = document.createElement('div')
+    guideEl.className = 'cm-md-table-resize-guide'
+    guideEl.style.display = 'none'
+    document.body.appendChild(guideEl)
+  }
+  if (!hudEl || !hudEl.isConnected) {
+    hudEl = document.createElement('div')
+    hudEl.className = 'cm-md-table-resize-hud'
+    hudEl.style.display = 'none'
+    document.body.appendChild(hudEl)
+  }
+  return { guide: guideEl, hud: hudEl }
+}
+
+function showVerticalGuide(x: number, top: number, height: number, active: boolean): void {
+  const { guide } = ensureOverlayNodes()
+  guide.classList.toggle('active', active)
+  guide.classList.remove('horizontal')
+  guide.style.display = 'block'
+  guide.style.left = `${Math.round(x) - 1}px`
+  guide.style.top = `${Math.round(top)}px`
+  guide.style.width = '2px'
+  guide.style.height = `${Math.max(12, Math.round(height))}px`
+}
+
+function showHorizontalGuide(y: number, left: number, width: number, active: boolean): void {
+  const { guide } = ensureOverlayNodes()
+  guide.classList.toggle('active', active)
+  guide.classList.add('horizontal')
+  guide.style.display = 'block'
+  guide.style.left = `${Math.round(left)}px`
+  guide.style.top = `${Math.round(y) - 1}px`
+  guide.style.width = `${Math.max(12, Math.round(width))}px`
+  guide.style.height = '2px'
+}
+
+function showHud(text: string, clientX: number, clientY: number): void {
+  const { hud } = ensureOverlayNodes()
+  hud.textContent = text
+  hud.style.display = 'block'
+  const left = Math.min(window.innerWidth - 110, Math.max(8, clientX + 14))
+  const top = Math.max(8, clientY - 30)
+  hud.style.left = `${Math.round(left)}px`
+  hud.style.top = `${Math.round(top)}px`
+}
+
+function hideOverlays(): void {
+  if (guideEl) {
+    guideEl.style.display = 'none'
+    guideEl.classList.remove('active', 'horizontal')
+  }
+  if (hudEl) {
+    hudEl.style.display = 'none'
+  }
+}
+
+type BorderHit =
+  | { kind: 'col'; colIndex: number; lineX: number }
+  | { kind: 'table-width'; colIndex: number; lineX: number }
+  | { kind: 'row'; rowIndex: number; lineY: number }
+
+function hitTestTableBorder(table: HTMLTableElement, event: MouseEvent): BorderHit | null {
+  const target = event.target as HTMLElement | null
+  if (!target) return null
+  const colCount = Number(table.dataset.ctColCount) || table.querySelectorAll('thead th').length
+  if (colCount <= 0) return null
+
+  const resizer = target.closest('.cm-md-col-resizer') as HTMLElement | null
+  if (resizer && table.contains(resizer)) {
+    const colIndex = Number(resizer.dataset.col)
+    if (!Number.isFinite(colIndex) || colIndex < 0 || colIndex >= colCount) return null
+    const th = resizer.closest('th')
+    const lineX = th ? th.getBoundingClientRect().right : event.clientX
+    return colIndex === colCount - 1
+      ? { kind: 'table-width', colIndex, lineX }
+      : { kind: 'col', colIndex, lineX }
+  }
+
+  const cell = target.closest('th, td') as HTMLTableCellElement | null
+  const tr = cell?.closest('tr') as HTMLTableRowElement | null
+  const trs = Array.from(table.querySelectorAll('tr'))
+  if (cell && tr && table.contains(cell)) {
+    const rowIndex = trs.indexOf(tr)
+    const colIndex = Array.from(tr.children).indexOf(cell)
+    if (rowIndex >= 0 && colIndex >= 0) {
+      const isEditing = cell.getAttribute('contenteditable') !== null
+      const tol = isEditing ? EDITING_BORDER_HIT_PX : BORDER_HIT_PX
+      const cellRect = cell.getBoundingClientRect()
+      const rowRect = tr.getBoundingClientRect()
+
+      // 优先检测列分隔与末列右缘，再检测行底缘/上缘（禁止首列左缘与首行上缘误触格内点击）
+      if (Math.abs(event.clientX - cellRect.right) <= tol) {
+        return colIndex === colCount - 1
+          ? { kind: 'table-width', colIndex, lineX: cellRect.right }
+          : { kind: 'col', colIndex, lineX: cellRect.right }
+      }
+      if (!isEditing && colIndex > 0 && Math.abs(event.clientX - cellRect.left) <= tol) {
+        return { kind: 'col', colIndex: colIndex - 1, lineX: cellRect.left }
+      }
+      if (Math.abs(event.clientY - rowRect.bottom) <= tol) {
+        return { kind: 'row', rowIndex, lineY: rowRect.bottom }
+      }
+      if (!isEditing && rowIndex > 0 && Math.abs(event.clientY - rowRect.top) <= tol) {
+        const prevRow = trs[rowIndex - 1]
+        return { kind: 'row', rowIndex: rowIndex - 1, lineY: prevRow.getBoundingClientRect().bottom }
+      }
+      return null
+    }
+  }
+
+  // 兜底：点到 <table> 自身外框/padding 边缘（例如最后一行底边框下沿或末列右外缘）时按几何坐标命中
+  const tableRect = table.getBoundingClientRect()
+  if (event.clientY >= tableRect.top - BORDER_HIT_PX && event.clientY <= tableRect.bottom + BORDER_HIT_PX) {
+    const ths = Array.from(table.querySelectorAll<HTMLTableCellElement>('thead th'))
+    for (let c = 0; c < ths.length; c++) {
+      const rx = ths[c].getBoundingClientRect().right
+      if (Math.abs(event.clientX - rx) <= BORDER_HIT_PX) {
+        return c === colCount - 1
+          ? { kind: 'table-width', colIndex: c, lineX: rx }
+          : { kind: 'col', colIndex: c, lineX: rx }
+      }
+    }
+  }
+  if (event.clientX >= tableRect.left - BORDER_HIT_PX && event.clientX <= tableRect.right + BORDER_HIT_PX) {
+    for (let r = 0; r < trs.length; r++) {
+      const by = trs[r].getBoundingClientRect().bottom
+      if (Math.abs(event.clientY - by) <= BORDER_HIT_PX) {
+        return { kind: 'row', rowIndex: r, lineY: by }
+      }
+    }
+  }
+  return null
 }
 
 /**
- * 给渲染好的表格装上列宽：有存档的上 colgroup，再给每个表头挂拖拽把手。
+ * editor.ts 捕获阶段 mousedown 入口：命中表格把手或单元格边框时接管双击重置 / 实时拖拽。
+ * 返回 true 表示事件已消费（不进格内编辑也不退回表格源码）。
+ */
+export function beginTableResize(view: EditorView, widget: HTMLElement, event: MouseEvent): boolean {
+  if (!(widget instanceof HTMLTableElement)) return false
+  const hit = hitTestTableBorder(widget, event)
+  if (!hit) return false
+  event.preventDefault()
+  event.stopPropagation()
+
+  const key = widget.dataset.ctTableKey
+  const colCount = Number(widget.dataset.ctColCount) || widget.querySelectorAll('thead th').length
+  if (!key || colCount <= 0) return false
+
+  // 双击边框 / 把手：还原对应维度的默认排版（列宽 / 表宽 / 该行行高）
+  if (event.detail === 2) {
+    const nextEntry = updateLayout(key, (draft) => {
+      if (hit.kind === 'col') delete draft.cols
+      else if (hit.kind === 'table-width') delete draft.tableWidth
+      else if (draft.rows) {
+        delete draft.rows[String(hit.rowIndex)]
+        if (Object.keys(draft.rows).length === 0) delete draft.rows
+      }
+    })
+    applyTableLayout(widget, colCount, nextEntry)
+    hideOverlays()
+    remeasureView(view)
+    return true
+  }
+
+  activeDragStop?.()
+  const cols = ensureColgroup(widget, colCount)
+  const snapshot = sanitizeLayoutEntry(getLayout(key) ?? {})
+  const tableRect = widget.getBoundingClientRect()
+
+  if (hit.kind === 'col') {
+    const ths = Array.from(widget.querySelectorAll<HTMLTableCellElement>('thead th'))
+    const measured = ths.map((th) => th.getBoundingClientRect().width)
+    const tableW = Math.max(1, tableRect.width)
+    const startCols = (snapshot?.cols && snapshot.cols.length === colCount)
+      ? [...snapshot.cols]
+      : normalizeColPercents(measured.map((w) => (w / tableW) * 100))
+
+    // 锁定实时精确百分比
+    widget.classList.add('cm-md-table-cols-sized')
+    startCols.forEach((pct, i) => { cols[i].style.width = `${pct}%` })
+
+    const minPct = Math.max(MIN_COL_PCT, (MIN_COL_PX / tableW) * 100)
+    const idx = hit.colIndex
+    const pairSum = startCols[idx] + startCols[idx + 1]
+    document.body.classList.add('cm-md-table-resizing', 'cm-md-table-resizing-col')
+    showVerticalGuide(hit.lineX, tableRect.top, tableRect.height, true)
+
+    let latestCols = [...startCols]
+    const onMove = (ev: MouseEvent): void => {
+      const deltaPct = ((ev.clientX - event.clientX) / tableW) * 100
+      const maxLeft = Math.max(minPct, pairSum - minPct)
+      const leftPct = Math.min(maxLeft, Math.max(minPct, startCols[idx] + deltaPct))
+      const rightPct = Math.max(minPct, pairSum - leftPct)
+      latestCols = [...startCols]
+      latestCols[idx] = Math.round(leftPct * 10) / 10
+      latestCols[idx + 1] = Math.round(rightPct * 10) / 10
+      latestCols.forEach((pct, i) => { cols[i].style.width = `${pct}%` })
+
+      const curTh = ths[idx]
+      const curRect = curTh ? curTh.getBoundingClientRect() : widget.getBoundingClientRect()
+      showVerticalGuide(curRect.right, curRect.top, widget.getBoundingClientRect().height, true)
+      showHud(`${Math.round(curRect.width)}px (${latestCols[idx].toFixed(1)}%)`, ev.clientX, ev.clientY)
+    }
+
+    const cleanup = (commit: boolean): void => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', onBlur)
+      activeDragStop = null
+      document.body.classList.remove('cm-md-table-resizing', 'cm-md-table-resizing-col')
+      hideOverlays()
+      if (commit) {
+        const finalCols = normalizeColPercents(latestCols)
+        const nextEntry = updateLayout(key, (draft) => { draft.cols = finalCols })
+        applyTableLayout(widget, colCount, nextEntry)
+      } else {
+        applyTableLayout(widget, colCount, snapshot)
+      }
+      remeasureView(view)
+    }
+    const onUp = (): void => cleanup(true)
+    const onBlur = (): void => cleanup(true)
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Escape') return
+      ev.preventDefault()
+      ev.stopPropagation()
+      cleanup(false)
+    }
+    activeDragStop = () => cleanup(false)
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', onBlur)
+    return true
+  }
+
+  if (hit.kind === 'table-width') {
+    const parent = widget.parentElement
+    const parentStyle = parent ? getComputedStyle(parent) : null
+    const padX = parentStyle
+      ? (Number.parseFloat(parentStyle.paddingLeft) || 0) + (Number.parseFloat(parentStyle.paddingRight) || 0)
+      : 0
+    const containerW = Math.max(1, (parent?.clientWidth || tableRect.width) - padX)
+    const startPct = snapshot?.tableWidth ?? Math.min(100, (tableRect.width / containerW) * 100)
+    const alignFactor = snapshot?.align === 'center' ? 2 : 1
+    const minPct = Math.min(95, Math.max(MIN_TABLE_PCT, ((colCount * MIN_COL_PX) / containerW) * 100))
+    document.body.classList.add('cm-md-table-resizing', 'cm-md-table-resizing-col')
+    showVerticalGuide(tableRect.right, tableRect.top, tableRect.height, true)
+
+    let latestPct = startPct
+    const onMove = (ev: MouseEvent): void => {
+      const deltaPct = (((ev.clientX - event.clientX) * alignFactor) / containerW) * 100
+      let nextPct = Math.min(100, Math.max(minPct, startPct + deltaPct))
+      if (nextPct >= 99.5) nextPct = 100
+      latestPct = Math.round(nextPct * 10) / 10
+      if (latestPct >= 99.5) widget.style.removeProperty('width')
+      else widget.style.width = `${latestPct}%`
+
+      const curRect = widget.getBoundingClientRect()
+      showVerticalGuide(curRect.right, curRect.top, curRect.height, true)
+      showHud(`${Math.round(curRect.width)}px (${Math.round(latestPct)}%)`, ev.clientX, ev.clientY)
+    }
+
+    const cleanup = (commit: boolean): void => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', onBlur)
+      activeDragStop = null
+      document.body.classList.remove('cm-md-table-resizing', 'cm-md-table-resizing-col')
+      hideOverlays()
+      if (commit) {
+        const nextEntry = updateLayout(key, (draft) => {
+          if (latestPct >= 99.5) delete draft.tableWidth
+          else draft.tableWidth = latestPct
+        })
+        applyTableLayout(widget, colCount, nextEntry)
+      } else {
+        applyTableLayout(widget, colCount, snapshot)
+      }
+      remeasureView(view)
+    }
+    const onUp = (): void => cleanup(true)
+    const onBlur = (): void => cleanup(true)
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Escape') return
+      ev.preventDefault()
+      ev.stopPropagation()
+      cleanup(false)
+    }
+    activeDragStop = () => cleanup(false)
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', onBlur)
+    return true
+  }
+
+  // 行高实时拖拽
+  const trs = Array.from(widget.querySelectorAll('tr'))
+  const targetTr = trs[hit.rowIndex]
+  if (!targetTr) return false
+  const startHeight = Math.round(targetTr.getBoundingClientRect().height)
+  document.body.classList.add('cm-md-table-resizing', 'cm-md-table-resizing-row')
+  showHorizontalGuide(targetTr.getBoundingClientRect().bottom, tableRect.left, tableRect.width, true)
+
+  let latestHeight = startHeight
+  let measureRaf = 0
+  const scheduleMeasure = (): void => {
+    if (measureRaf) return
+    measureRaf = requestAnimationFrame(() => {
+      measureRaf = 0
+      remeasureView(view)
+    })
+  }
+  const onMove = (ev: MouseEvent): void => {
+    const nextH = Math.round(Math.min(MAX_ROW_PX, Math.max(MIN_ROW_PX, startHeight + (ev.clientY - event.clientY))))
+    latestHeight = nextH
+    applyRowHeight(targetTr, nextH)
+    const r = targetTr.getBoundingClientRect()
+    const tRect = widget.getBoundingClientRect()
+    showHorizontalGuide(r.bottom, tRect.left, tRect.width, true)
+    showHud(`${Math.round(r.height)}px`, ev.clientX, ev.clientY)
+    scheduleMeasure()
+  }
+
+  const cleanup = (commit: boolean): void => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+    window.removeEventListener('keydown', onKey, true)
+    window.removeEventListener('blur', onBlur)
+    if (measureRaf) {
+      cancelAnimationFrame(measureRaf)
+      measureRaf = 0
+    }
+    activeDragStop = null
+    document.body.classList.remove('cm-md-table-resizing', 'cm-md-table-resizing-row')
+    hideOverlays()
+    if (commit) {
+      const nextEntry = updateLayout(key, (draft) => {
+        draft.rows = { ...(draft.rows ?? {}), [String(hit.rowIndex)]: latestHeight }
+      })
+      applyTableLayout(widget, colCount, nextEntry)
+    } else {
+      applyTableLayout(widget, colCount, snapshot)
+    }
+    view.requestMeasure()
+  }
+  const onUp = (): void => cleanup(true)
+  const onBlur = (): void => cleanup(true)
+  const onKey = (ev: KeyboardEvent): void => {
+    if (ev.key !== 'Escape') return
+    ev.preventDefault()
+    ev.stopPropagation()
+    cleanup(false)
+  }
+  activeDragStop = () => cleanup(false)
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+  window.addEventListener('keydown', onKey, true)
+  window.addEventListener('blur', onBlur)
+  return true
+}
+
+/**
+ * 给渲染好的表格装上列宽/行高/表宽与外观样式，并在表头挂拖拽把手与边框 hover 反馈。
  * 由 live-preview 的 TableWidget.toDOM 调用。
  */
-export function attachColumnResize(table: HTMLTableElement, source: string): void {
+export function attachColumnResize(table: HTMLTableElement, source: string, view?: EditorView): void {
+  if (view) {
+    lastAttachedView = view
+    if (!scrollHooked.has(view.scrollDOM)) {
+      scrollHooked.add(view.scrollDOM)
+      view.scrollDOM.addEventListener('scroll', () => {
+        if (!activeDragStop) hideOverlays()
+      }, { passive: true })
+    }
+  }
+
   const key = tableWidthKey(source)
   const model = parseTableModel(source)
   const colCount = model?.aligns.length ?? 0
   if (colCount === 0) return
 
-  let colgroup = table.querySelector('colgroup')
-  if (!colgroup) {
-    colgroup = document.createElement('colgroup')
-    table.insertBefore(colgroup, table.firstChild)
-    for (let c = 0; c < colCount; c++) colgroup.appendChild(document.createElement('col'))
-  }
-  const cols = Array.from(colgroup.children) as HTMLTableColElement[]
-  const saved = rememberTableWidths ? widthsForKey(key) : undefined
-  if (saved && saved.length === colCount) {
-    saved.forEach((percent, c) => { cols[c].style.width = `${percent}%` })
-  }
+  table.dataset.ctTableKey = key
+  table.dataset.ctColCount = String(colCount)
 
   const headerCells = Array.from(table.querySelectorAll('thead th'))
   headerCells.forEach((th, index) => {
@@ -1043,54 +1804,30 @@ export function attachColumnResize(table: HTMLTableElement, source: string): voi
     th.appendChild(handle)
   })
 
-  table.addEventListener('mousedown', (event) => {
-    const target = event.target as HTMLElement
-    const handle = target.closest('.cm-md-col-resizer') as HTMLElement | null
-    if (!handle || !table.isConnected) return
-    event.preventDefault()
-    event.stopPropagation()
-    const colIndex = Number(handle.dataset.col)
-    startColumnDrag(table, cols, key, colIndex, event)
-  })
-}
+  const saved = rememberTableWidths ? getLayout(key) : undefined
+  applyTableLayout(table, colCount, saved)
 
-function startColumnDrag(
-  table: HTMLTableElement,
-  cols: HTMLTableColElement[],
-  key: string,
-  colIndex: number,
-  start: MouseEvent,
-): void {
-  const tableWidth = table.getBoundingClientRect().width || 1
-  const current = (): number[] => cols.map((col, index) => {
-    const parsed = Number.parseFloat(col.style.width)
-    if (Number.isFinite(parsed) && parsed > 0) return parsed
-    return 100 / cols.length * (index === colIndex ? 1.4 : 1) // 没存过宽度时给被拖列多一点基线
-  })
-  let widths = current()
-  const normalize = (values: number[]): void => {
-    const total = values.reduce((sum, value) => sum + value, 0) || 1
-    values = values.map((value) => (value / total) * 100)
-  }
-  normalize(widths)
-
-  const onMove = (event: MouseEvent): void => {
-    const deltaPercent = ((event.clientX - start.clientX) / tableWidth) * 100
-    const next = [...widths]
-    const min = 5
-    next[colIndex] = Math.max(min, widths[colIndex] + deltaPercent)
-    if (colIndex + 1 < next.length) {
-      next[colIndex + 1] = Math.max(min, widths[colIndex + 1] - deltaPercent)
+  table.addEventListener('mousemove', (event) => {
+    if (activeDragStop) return
+    const hit = hitTestTableBorder(table, event)
+    if (!hit) {
+      table.style.removeProperty('cursor')
+      hideOverlays()
+      return
     }
-    normalize(next)
-    next.forEach((percent, index) => { cols[index].style.width = `${percent}%` })
-  }
-  const onUp = (): void => {
-    window.removeEventListener('mousemove', onMove)
-    window.removeEventListener('mouseup', onUp)
-    const final = cols.map((col) => Number.parseFloat(col.style.width)).filter((value) => Number.isFinite(value))
-    if (final.length === cols.length) saveWidths(key, final.map((value) => Math.round(value * 10) / 10))
-  }
-  window.addEventListener('mousemove', onMove)
-  window.addEventListener('mouseup', onUp)
+    const tableRect = table.getBoundingClientRect()
+    if (hit.kind === 'row') {
+      table.style.cursor = 'row-resize'
+      showHorizontalGuide(hit.lineY, tableRect.left, tableRect.width, false)
+    } else {
+      table.style.cursor = 'col-resize'
+      showVerticalGuide(hit.lineX, tableRect.top, tableRect.height, false)
+    }
+  })
+
+  table.addEventListener('mouseleave', () => {
+    if (activeDragStop) return
+    table.style.removeProperty('cursor')
+    hideOverlays()
+  })
 }

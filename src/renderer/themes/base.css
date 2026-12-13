@@ -1987,7 +1987,10 @@ body.presenting #editor .cm-content svg {
 @media print {
   body > :not(#editor-region),
   #editor .code-copy-btn,
-  #editor > .footnote-preview {
+  #editor > .footnote-preview,
+  .cm-md-table-resize-guide,
+  .cm-md-table-resize-hud,
+  .cm-md-col-resizer {
     display: none !important;
   }
 }

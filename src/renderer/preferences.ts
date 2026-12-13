@@ -113,9 +113,13 @@ export async function showPreferences(): Promise<void> {
     customRespPath: zh ? '响应 URL 路径（如 data.url，留空自动猜）' : 'Response URL path (e.g. data.url; empty = auto)',
     imageHint: zh ? '「上传」用到的服务；凭据只存本机' : 'Used by Upload; credentials stay local',
     // 表格
-    rememberWidths: zh ? '记住表格列宽' : 'Remember table column widths',
-    widthsHint: zh ? '列宽按文档存放在本机（不写进 md 文件）。关闭后列宽不再随文档恢复。' : 'Stored locally per document, never inside the .md file.',
-    tableHint: zh ? '改动即时生效' : 'Applies instantly',
+    rememberWidths: zh ? '记住表格列宽与显示样式' : 'Remember table column widths & display',
+    widthsHint: zh ? '列宽、行高、表宽与显示样式按文档存放在本机，不写入 md 文件。关闭后恢复默认排版。' : 'Widths, row heights, and display styles are stored locally per document, never inside the .md file.',
+    defaultDensity: zh ? '默认表格显示密度' : 'Default table density',
+    densityCompact: zh ? '紧凑' : 'Compact',
+    densityNormal: zh ? '标准' : 'Normal',
+    densityRelaxed: zh ? '宽松' : 'Relaxed',
+    tableHint: zh ? '改动即时生效（仅软件内渲染，不改变源码）' : 'Applies instantly (view-only, does not change Markdown)',
     // 快捷键
     keysHint: zh ? '点击按键重新绑定；Backspace 解绑；Esc 取消' : 'Click a binding to rebind; Backspace unbinds; Esc cancels',
     unbound: zh ? '未绑定' : 'none',
@@ -648,6 +652,21 @@ export async function showPreferences(): Promise<void> {
     const body = sectionCard(panes.table, t.sections.table, t.tableHint)
     const persist = () => void window.electronAPI?.updateSettings({ table: { ...table } })
     toggleOf(body, t.rememberWidths, t.widthsHint, table.rememberWidths, (next) => { table.rememberWidths = next; persist() })
+    const densityRow = rowOf(body, t.defaultDensity)
+    const densitySel = selectOf(
+      [
+        ['compact', t.densityCompact],
+        ['normal', t.densityNormal],
+        ['relaxed', t.densityRelaxed],
+      ],
+      table.defaultDensity ?? 'normal',
+    )
+    densitySel.addEventListener('change', () => {
+      const val = densitySel.value
+      table.defaultDensity = val === 'compact' || val === 'relaxed' ? val : 'normal'
+      persist()
+    })
+    densityRow.appendChild(densitySel)
   }
 
   // ════════ 分区五：快捷键（显式保存） ════════

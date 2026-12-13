@@ -17,7 +17,7 @@ import { selectionHTMLFrom } from './clean-html'
 import { renderWholeDocument, restoreViewport } from '../print-layout'
 
 import { headingFlashEffect, setCleanExport as setCleanExportEffect, setDocumentFileUrlEffect, primeDocumentFileUrl } from './live-preview'
-import { beginCellEdit, commitCellEdit, openTableContextMenu, parseTableModel } from './table-ops'
+import { beginCellEdit, beginTableResize, commitCellEdit, openTableContextMenu, parseTableModel, runTableMenuAction, setTableMenuSink, type TableAction, type TableMenuRequest } from './table-ops'
 import { applyImageMenuAction, setImageMenuSink, showImageContextMenu, showImageInfoCard } from './image-info'
 import { cellAtomDocRange } from './cell-inline'
 import type { ImageMenuRequest } from '../../shared/image-syntax'
@@ -307,6 +307,7 @@ function installEditorInteractions(root: HTMLElement, view: EditorView): void {
     if (e.button !== 0) return
     const widget = tableWidgetOf(e.target)
     if (!widget) return
+    if (beginTableResize(view, widget, e)) return
     const cellHit = beginCellEdit(view, widget, e)
     if (cellHit === 'new') {
       e.preventDefault()
@@ -362,7 +363,7 @@ function installEditorInteractions(root: HTMLElement, view: EditorView): void {
     run: (action: string, from: number, to: number) => applyImageMenuAction(view, from, to, action),
   }
 
-  // ColaMD CT：表格右键 → 原生上下文菜单（加删行列/对齐/移动/删表）。
+  // ColaMD CT：表格右键 → 原生上下文菜单（加删行列/对齐/移动/显示样式/删表）。
   // 只在渲染态的表格 widget 上拦；光标在表格里时块已退源码，右键走默认。
   root.addEventListener('contextmenu', (e) => {
     const widget = tableWidgetOf(e.target)
@@ -374,7 +375,8 @@ function installEditorInteractions(root: HTMLElement, view: EditorView): void {
     const from = Number(widget.dataset.sourceFrom)
     const to = Number(widget.dataset.sourceTo)
     if (!Number.isFinite(from) || !Number.isFinite(to)) return
-    const model = parseTableModel(view.state.doc.sliceString(from, to))
+    const source = view.state.doc.sliceString(from, to)
+    const model = parseTableModel(source)
     if (!model) return
     const rowIndex = [...widget.querySelectorAll('tr')].indexOf(row)
     const colIndex = [...row.children].indexOf(cell)
@@ -388,8 +390,13 @@ function installEditorInteractions(root: HTMLElement, view: EditorView): void {
         rowCount: model.rows.length,
         colCount: model.aligns.length,
       },
+      source,
     )
   })
+  window.__colamdTableMenu = {
+    intercept: (sink: ((request: TableMenuRequest) => void) | null) => setTableMenuSink(sink),
+    run: (action: string) => runTableMenuAction(view, action as TableAction),
+  }
 
   // 点一下被替换掉的块（公式、图、HTML），把光标放进它的源码里就地改。
   //

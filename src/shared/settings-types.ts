@@ -64,9 +64,26 @@ export interface MarkdownDialectSettings {
   highlight: boolean
 }
 
+export type TableDensity = 'compact' | 'normal' | 'relaxed'
+export type TableVAlign = 'top' | 'middle' | 'bottom'
+export type TableAlign = 'left' | 'center' | 'right'
+
+export interface TableLayoutEntry {
+  cols?: number[]
+  rows?: Record<string, number>
+  tableWidth?: number
+  density?: TableDensity
+  valign?: TableVAlign
+  align?: TableAlign
+}
+
+export type TableLayoutValue = number[] | TableLayoutEntry
+
 export interface TableSettings {
-  /** 记住表格列宽（sidecar 存档）。关闭后列宽不再随文档恢复。 */
+  /** 记住表格列宽与渲染样式（sidecar 存档）。关闭后不再随文档恢复。 */
   rememberWidths: boolean
+  /** 默认表格显示密度（仅软件内渲染，不写回 Markdown）。 */
+  defaultDensity?: TableDensity
 }
 
 export interface AppSettings {

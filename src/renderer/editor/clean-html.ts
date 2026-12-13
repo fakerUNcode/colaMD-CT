@@ -291,6 +291,17 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
     for (const resizer of Array.from(clone.querySelectorAll('.cm-md-col-resizer'))) {
       resizer.remove()
     }
+    for (const colgroup of Array.from(clone.querySelectorAll('colgroup'))) {
+      colgroup.remove()
+    }
+    clone.style.removeProperty('width')
+    if (!clone.getAttribute('style')) clone.removeAttribute('style')
+    for (const tr of Array.from(clone.querySelectorAll<HTMLElement>('tr'))) {
+      tr.style.removeProperty('height')
+      tr.style.removeProperty('--cm-row-pad-y')
+      tr.style.removeProperty('--cm-row-line-height')
+      if (!tr.getAttribute('style')) tr.removeAttribute('style')
+    }
     for (const shell of Array.from(clone.querySelectorAll<HTMLElement>('.cm-md-math, .cm-md-mermaid-ready'))) {
       shell.replaceWith(...Array.from(shell.childNodes))
     }
@@ -301,7 +312,7 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
       }
       element.classList.remove(...Array.from(element.classList).filter((name) => name.startsWith('cm-md-')))
       element.removeAttribute('contenteditable')
-      for (const attribute of ['data-source-from', 'data-source-to', 'data-list-path', 'data-line']) {
+      for (const attribute of ['data-source-from', 'data-source-to', 'data-list-path', 'data-line', 'data-ct-row-height', 'data-ct-table-key', 'data-ct-col-count', 'data-ct-wired']) {
         element.removeAttribute(attribute)
       }
     }

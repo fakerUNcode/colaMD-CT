@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { AppSettings, SettingsPatch } from '../shared/settings-types'
+import type { AppSettings, SettingsPatch, TableAlign, TableDensity, TableLayoutValue, TableVAlign } from '../shared/settings-types'
 import type { ImageMenuRequest } from '../shared/image-syntax'
 
 export interface SiblingFile {
@@ -119,13 +119,17 @@ export interface ElectronAPI {
   fetchRemoteImage: (url: string) => Promise<{ ok: true; mime: string; bytes: ArrayBuffer } | { ok: false }>
   pickImageFiles: () => Promise<{ name: string; mime: string; bytes: ArrayBuffer; sourcePath: string }[] | null>
   statImage: (url: string) => Promise<{ size: number; mtime: number } | null>
-  showTableContextMenu: (payload: { canMoveRowUp: boolean; canMoveRowDown: boolean; canMoveColLeft: boolean; canMoveColRight: boolean; canDeleteRow: boolean; canDeleteCol: boolean }) => Promise<void>
+  showTableContextMenu: (payload: {
+    canMoveRowUp: boolean; canMoveRowDown: boolean; canMoveColLeft: boolean; canMoveColRight: boolean
+    canDeleteRow: boolean; canDeleteCol: boolean
+    density?: TableDensity; valign?: TableVAlign; tableAlign?: TableAlign; hasCustomLayout?: boolean
+  }) => Promise<void>
   onTableMenuAction: (callback: (action: string) => void) => void
   /** ColaMD CT：图片右键菜单（缩放 / 复制 / 打开 / 定位 / 另存）。 */
   showImageContextMenu: (payload: ImageMenuRequest) => Promise<void>
   onImageMenuAction: (callback: (payload: { action: string; from: number; to: number }) => void) => void
-  getTableWidths: (docPath: string) => Promise<Record<string, number[]> | null>
-  saveTableWidths: (docPath: string | null, widths: Record<string, number[]>) => Promise<void>
+  getTableWidths: (docPath: string) => Promise<Record<string, TableLayoutValue> | null>
+  saveTableWidths: (docPath: string | null, widths: Record<string, TableLayoutValue>) => Promise<void>
   appMenuAction: (channel: string, ...args: unknown[]) => Promise<void>
   setLanguage: (language: 'zh' | 'en') => Promise<void>
   /** v2.7.25：启动行为三选项（blank / restore / welcome，住 recent.json）。 */
@@ -352,7 +356,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchRemoteImage: (url: string) => ipcRenderer.invoke('image:fetch-remote', url) as Promise<{ ok: true; mime: string; bytes: ArrayBuffer } | { ok: false }>,
   pickImageFiles: () => ipcRenderer.invoke('image:pick-files'),
   statImage: (url: string) => ipcRenderer.invoke('image:stat', url),
-  showTableContextMenu: (payload: { canMoveRowUp: boolean; canMoveRowDown: boolean; canMoveColLeft: boolean; canMoveColRight: boolean; canDeleteRow: boolean; canDeleteCol: boolean }) => {
+  showTableContextMenu: (payload: {
+    canMoveRowUp: boolean; canMoveRowDown: boolean; canMoveColLeft: boolean; canMoveColRight: boolean
+    canDeleteRow: boolean; canDeleteCol: boolean
+    density?: TableDensity; valign?: TableVAlign; tableAlign?: TableAlign; hasCustomLayout?: boolean
+  }) => {
     return ipcRenderer.invoke('table-context-menu', payload) as Promise<void>
   },
   onTableMenuAction: (callback: (action: string) => void) => {
@@ -364,8 +372,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onImageMenuAction: (callback: (payload: { action: string; from: number; to: number }) => void) => {
     ipcRenderer.on('image-menu-action', (_event, payload: { action: string; from: number; to: number }) => callback(payload))
   },
-  getTableWidths: (docPath: string) => ipcRenderer.invoke('table:get-widths', docPath) as Promise<Record<string, number[]> | null>,
-  saveTableWidths: (docPath: string | null, widths: Record<string, number[]>) => {
+  getTableWidths: (docPath: string) => ipcRenderer.invoke('table:get-widths', docPath) as Promise<Record<string, TableLayoutValue> | null>,
+  saveTableWidths: (docPath: string | null, widths: Record<string, TableLayoutValue>) => {
     return ipcRenderer.invoke('table:save-widths', docPath, widths) as Promise<void>
   },
   appMenuAction: (channel: string, ...args: unknown[]) => {
