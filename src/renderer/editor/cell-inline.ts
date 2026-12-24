@@ -187,11 +187,18 @@ export interface CellMap {
 
 const cellMaps = new WeakMap<HTMLElement, CellMap>()
 
-/** 每个格子的文字在表格源码内的相对起点（TableWidget.toDOM 记下）：格子里的图片右键缩放时靠它加上表格的 data-source-from 换算文档位置。 */
+/** 每个格子的文字在表格源码内的相对起点（兼容旧调用方）。 */
 const cellOffsets = new WeakMap<HTMLElement, number>()
+/** 每个格子的每个字符在表格源码内的精确偏移数组（含 `\|` 等转义时仍准确）。 */
+const cellCharMaps = new WeakMap<HTMLElement, number[]>()
 
 export function noteCellOffset(cell: HTMLElement, relOffset: number): void {
   cellOffsets.set(cell, relOffset)
+}
+
+export function noteCellMap(cell: HTMLElement, map: number[]): void {
+  cellCharMaps.set(cell, map)
+  cellOffsets.set(cell, map[0] ?? 0)
 }
 
 /**
@@ -201,7 +208,8 @@ export function noteCellOffset(cell: HTMLElement, relOffset: number): void {
 export function cellAtomDocRange(cell: HTMLElement, element: HTMLElement): { from: number; to: number } | null {
   const map = cellMaps.get(cell)
   const relOffset = cellOffsets.get(cell)
-  if (!map || map.spans.length === 0 || relOffset === undefined) return null
+  const charMap = cellCharMaps.get(cell)
+  if (!map || map.spans.length === 0 || (relOffset === undefined && (!charMap || charMap.length === 0))) return null
   const table = cell.closest<HTMLElement>('.cm-md-table-widget')
   const tableFrom = table ? Number(table.dataset.sourceFrom) : NaN
   if (!Number.isFinite(tableFrom)) return null
@@ -229,7 +237,10 @@ export function cellAtomDocRange(cell: HTMLElement, element: HTMLElement): { fro
   walk(cell)
   if (found < 0 || found >= map.spans.length) return null
   const [from, to] = map.spans[found]
-  return { from: tableFrom + relOffset + from, to: tableFrom + relOffset + to }
+  if (charMap && from >= 0 && from < charMap.length && to > from && to - 1 < charMap.length) {
+    return { from: tableFrom + charMap[from], to: tableFrom + charMap[to - 1] + 1 }
+  }
+  return { from: tableFrom + (relOffset ?? 0) + from, to: tableFrom + (relOffset ?? 0) + to }
 }
 
 /** 渲染时记下的映射。格子不是这里渲染的（不该发生）就返回 undefined。 */
@@ -548,6 +559,9 @@ interface Pair {
   len: number
   /** 闭侧标记的起点。 */
   closeFrom: number
+  /** 共享同一连续开/闭定界符串（如 `***粗斜体***`、`**粗*斜***`）时的联动披露区间。 */
+  revealFrom: number
+  revealTo: number
   cls: string
 }
 
@@ -587,7 +601,7 @@ const SCRIPT_CONTENT = /^[A-Za-z0-9+-]{1,10}$/
 function pairDelimiters(text: string, scanned: Scan, loose: boolean): Pair[] {
   const { opaque, region } = scanned
   const guard = loose ? LOOSE_WORD_CHAR : UNICODE_WORD_CHAR
-  const pairs: Pair[] = []
+  const matched: { pair: Pair; open: Delim; close: Delim }[] = []
   const stack: Delim[] = []
   const n = text.length
   let i = 0
@@ -642,21 +656,44 @@ function pairDelimiters(text: string, scanned: Scan, loose: boolean): Pair[] {
       const take = !script && openRem >= 2 && delimRem >= 2 ? 2 : 1
       open.usedOpen += take
       delim.usedClose += take
-      pairs.push({
-        from: open.from + open.len - open.usedOpen,
-        len: take,
-        closeFrom: delim.from + delim.usedClose - take,
-        cls: PAIR_CLASS[ch + (take === 2 ? ch : '')],
+      const openFrom = open.from + open.len - open.usedOpen
+      const closeFrom = delim.from + delim.usedClose - take
+      matched.push({
+        open,
+        close: delim,
+        pair: {
+          from: openFrom,
+          len: take,
+          closeFrom,
+          revealFrom: openFrom,
+          revealTo: closeFrom + take,
+          cls: PAIR_CLASS[ch + (take === 2 ? ch : '')],
+        },
       })
       // 开侧还剩字符就留着继续当开侧，否则出栈
       stack.length = open.len - open.usedOpen - open.usedClose > 0 ? at + 1 : at
     }
     if (delim.len - delim.usedClose - delim.usedOpen > 0 && delim.openOk) stack.push(delim)
   }
+  // 与正文 live-preview.ts 对齐：计算共享连续开/闭定界符串的联动披露边界
+  const pairs: Pair[] = new Array(matched.length)
+  for (let idx = 0; idx < matched.length; idx++) {
+    const { pair, open, close } = matched[idx]
+    const openGroupFrom = open.from + open.len - open.usedOpen
+    const closeGroupTo = close.from + close.usedClose
+    pair.revealFrom = Math.min(pair.from, openGroupFrom)
+    pair.revealTo = Math.max(pair.closeFrom + pair.len, closeGroupTo)
+    pairs[idx] = pair
+  }
   return pairs.sort((a, b) => a.from - b.from || b.len - a.len)
 }
 
 // ─── 行内解析：第 3 步，DOM ──────────────────────────────────────────────────
+
+export interface CellSelection {
+  from: number
+  to: number
+}
 
 type RenderMode = 'cell' | 'outline' | 'editable'
 
@@ -671,6 +708,31 @@ interface RenderContext {
   spans: Array<[number, number]>
   mode: RenderMode
   nextPairId: number
+  /** 编辑态选区（仅 mode === 'editable' 时用于按光标短语显形）。 */
+  selection: CellSelection | null
+  /** 当前编辑态实际显形的构造键集合。 */
+  revealKeys: string[]
+}
+
+function isRangeActive(ctx: RenderContext, from: number, to: number): boolean {
+  const sel = ctx.selection
+  return sel !== null && sel.from >= from && sel.to <= to
+}
+
+function markHiddenPair(
+  el: HTMLElement,
+  pairId: number,
+  openText: string,
+  closeText: string,
+  padLeft = '',
+  padRight = '',
+): void {
+  el.dataset.pairId = String(pairId)
+  el.dataset.hiddenPair = '1'
+  el.dataset.mdOpen = openText
+  el.dataset.mdClose = closeText
+  if (padLeft) el.dataset.mdPadLeft = padLeft
+  if (padRight) el.dataset.mdPadRight = padRight
 }
 
 function makeMarkerSpan(pairId: number | null, kind: 'open' | 'close' | null, text: string): HTMLSpanElement {
@@ -685,11 +747,11 @@ function makeMarkerSpan(pairId: number | null, kind: 'open' | 'close' | null, te
   return span
 }
 
-/** [from, to) 这段源码被画成一个不可拆的元素时该挂的查找高亮类名；不需要就是空串。 */
+/** [from, to) 这段源码被画成一个不可拆的元素时该挂的查找高亮类名；相交即高亮，不再要求完全包含。 */
 function markClassCovering(marks: readonly CellSearchSpan[], from: number, to: number): string {
   let className = ''
   for (const mark of marks) {
-    if (mark.from <= from && mark.to >= to) {
+    if (mark.from < to && mark.to > from) {
       if (mark.current) className = 'search-match-current'
       else className ||= 'search-match'
     }
@@ -767,11 +829,18 @@ function render(parent: HTMLElement, ctx: RenderContext, from: number, to: numbe
         const pairId = ++ctx.nextPairId
         const openText = ctx.text.slice(i, i + pair.len)
         const closeText = ctx.text.slice(pair.closeFrom, pair.closeFrom + pair.len)
-        el.dataset.pairId = String(pairId)
-        parent.appendChild(makeMarkerSpan(pairId, 'open', openText))
-        parent.appendChild(el)
-        render(el, ctx, i + pair.len, pair.closeFrom)
-        parent.appendChild(makeMarkerSpan(pairId, 'close', closeText))
+        if (isRangeActive(ctx, pair.revealFrom, pair.revealTo)) {
+          ctx.revealKeys.push(`p:${pair.from}:${pair.len}:${pair.closeFrom}`)
+          el.dataset.pairId = String(pairId)
+          parent.appendChild(makeMarkerSpan(pairId, 'open', openText))
+          parent.appendChild(el)
+          render(el, ctx, i + pair.len, pair.closeFrom)
+          parent.appendChild(makeMarkerSpan(pairId, 'close', closeText))
+        } else {
+          markHiddenPair(el, pairId, openText, closeText)
+          parent.appendChild(el)
+          render(el, ctx, i + pair.len, pair.closeFrom)
+        }
       } else {
         parent.appendChild(el)
         render(el, ctx, i + pair.len, pair.closeFrom)
@@ -797,14 +866,52 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
   switch (token.kind) {
     case 'escape':
       if (mode === 'editable') {
-        parent.appendChild(makeMarkerSpan(null, null, '\\'))
+        if (isRangeActive(ctx, token.from, token.to)) {
+          ctx.revealKeys.push(`t:escape:${token.from}:${token.to}`)
+          parent.appendChild(makeMarkerSpan(null, null, '\\'))
+          writeText(parent, ctx, token.from + 1, token.to)
+        } else {
+          const wrap = document.createElement('span')
+          wrap.dataset.mdEscape = '\\'
+          const escClass = markClassCovering(ctx.marks, token.from, token.from + 1)
+          const bodyClass = markClassCovering(ctx.marks, token.from + 1, token.to)
+          if (escClass && !bodyClass) wrap.className = escClass
+          writeText(wrap, ctx, token.from + 1, token.to)
+          parent.appendChild(wrap)
+        }
+        break
       }
-      writeText(parent, ctx, token.from + 1, token.to)
+      {
+        const escClass = markClassCovering(ctx.marks, token.from, token.from + 1)
+        const bodyClass = markClassCovering(ctx.marks, token.from + 1, token.to)
+        if (escClass && !bodyClass) {
+          const span = document.createElement('span')
+          span.className = escClass
+          span.textContent = text.slice(token.from + 1, token.to)
+          parent.appendChild(span)
+          recordText(ctx, text.slice(token.from + 1, token.to), token.from + 1)
+        } else {
+          writeText(parent, ctx, token.from + 1, token.to)
+        }
+      }
       break
     case 'entity': {
       const raw = text.slice(token.from, token.to)
       if (mode === 'editable') {
-        parent.appendChild(document.createTextNode(raw))
+        if (isRangeActive(ctx, token.from, token.to)) {
+          ctx.revealKeys.push(`t:entity:${token.from}:${token.to}`)
+          parent.appendChild(document.createTextNode(raw))
+        } else {
+          const decoded = decodeEntity(raw) ?? raw
+          const span = document.createElement('span')
+          span.dataset.mdSource = raw
+          span.dataset.srcFrom = String(token.from)
+          span.dataset.srcTo = String(token.to)
+          const className = markClassCovering(ctx.marks, token.from, token.to)
+          if (className) span.className = className
+          span.textContent = decoded
+          parent.appendChild(span)
+        }
         break
       }
       const decoded = decodeEntity(raw) ?? raw
@@ -824,39 +931,60 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
       const el = document.createElement('code')
       const contentFrom = token.contentFrom ?? token.from
       const contentTo = token.contentTo ?? token.to
+      const content = text.slice(contentFrom, contentTo)
+      const strip = content.trim() && /^\s/.test(content) && /\s$/.test(content) ? 1 : 0
       if (mode === 'editable') {
         const pairId = ++ctx.nextPairId
         const openFence = text.slice(token.from, contentFrom)
         const closeFence = text.slice(contentTo, token.to)
-        el.dataset.pairId = String(pairId)
-        parent.appendChild(makeMarkerSpan(pairId, 'open', openFence))
-        writeText(el, ctx, contentFrom, contentTo)
-        parent.appendChild(el)
-        parent.appendChild(makeMarkerSpan(pairId, 'close', closeFence))
+        if (isRangeActive(ctx, token.from, token.to)) {
+          ctx.revealKeys.push(`t:code:${token.from}:${token.to}`)
+          el.dataset.pairId = String(pairId)
+          parent.appendChild(makeMarkerSpan(pairId, 'open', openFence))
+          writeText(el, ctx, contentFrom, contentTo)
+          parent.appendChild(el)
+          parent.appendChild(makeMarkerSpan(pairId, 'close', closeFence))
+        } else {
+          const padLeft = strip ? content[0] : ''
+          const padRight = strip ? content[content.length - 1] : ''
+          markHiddenPair(el, pairId, openFence, closeFence, padLeft, padRight)
+          writeText(el, ctx, contentFrom + strip, contentTo - strip)
+          parent.appendChild(el)
+        }
         break
       }
-      const content = text.slice(contentFrom, contentTo)
       // CommonMark：内容两端同时是空格（且不全是空格）时各剥掉一格
-      const strip = content.trim() && /^\s/.test(content) && /\s$/.test(content) ? 1 : 0
       writeText(el, ctx, contentFrom + strip, contentTo - strip)
       parent.appendChild(el)
       break
     }
     case 'math': {
       if (mode === 'editable') {
-        const pairId = ++ctx.nextPairId
         const raw = text.slice(token.from, token.to)
-        const delimLen = raw.startsWith('\\(') || raw.startsWith('$$') ? 2 : 1
-        const openD = raw.slice(0, delimLen)
-        const closeD = raw.slice(raw.length - delimLen)
-        const body = raw.slice(delimLen, raw.length - delimLen)
-        const wrap = document.createElement('span')
-        wrap.className = 'cm-md-math cm-md-math-source'
-        wrap.dataset.pairId = String(pairId)
-        wrap.appendChild(makeMarkerSpan(pairId, 'open', openD))
-        wrap.appendChild(document.createTextNode(body))
-        wrap.appendChild(makeMarkerSpan(pairId, 'close', closeD))
-        parent.appendChild(wrap)
+        if (isRangeActive(ctx, token.from, token.to)) {
+          ctx.revealKeys.push(`t:math:${token.from}:${token.to}`)
+          const pairId = ++ctx.nextPairId
+          const delimLen = raw.startsWith('\\(') || raw.startsWith('$$') ? 2 : 1
+          const openD = raw.slice(0, delimLen)
+          const closeD = raw.slice(raw.length - delimLen)
+          const body = raw.slice(delimLen, raw.length - delimLen)
+          const wrap = document.createElement('span')
+          wrap.className = 'cm-md-math cm-md-math-source'
+          wrap.dataset.pairId = String(pairId)
+          wrap.appendChild(makeMarkerSpan(pairId, 'open', openD))
+          wrap.appendChild(document.createTextNode(body))
+          wrap.appendChild(makeMarkerSpan(pairId, 'close', closeD))
+          parent.appendChild(wrap)
+        } else {
+          const el = mathElement(token.code ?? '', false)
+          el.contentEditable = 'false'
+          el.dataset.mdSource = raw
+          el.dataset.srcFrom = String(token.from)
+          el.dataset.srcTo = String(token.to)
+          const className = markClassCovering(ctx.marks, token.from, token.to)
+          if (className) el.classList.add(className)
+          parent.appendChild(el)
+        }
         break
       }
       const el = mathElement(token.code ?? '', false)
@@ -876,6 +1004,8 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
       img.alt = token.alt ?? ''
       if (mode === 'editable') {
         img.dataset.mdSource = text.slice(token.from, token.to)
+        img.dataset.srcFrom = String(token.from)
+        img.dataset.srcTo = String(token.to)
       }
       const className = markClassCovering(ctx.marks, token.from, token.to)
       if (className) img.classList.add(className)
@@ -900,11 +1030,18 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
       el.setAttribute('href', token.kind === 'autolink' && !/^[a-z][a-z0-9+.-]*:/i.test(address) ? `mailto:${address}` : address)
       if (mode === 'editable' && token.kind === 'autolink') {
         const pairId = ++ctx.nextPairId
-        el.dataset.pairId = String(pairId)
-        parent.appendChild(makeMarkerSpan(pairId, 'open', '<'))
-        writeText(el, ctx, body[0], body[1])
-        parent.appendChild(el)
-        parent.appendChild(makeMarkerSpan(pairId, 'close', '>'))
+        if (isRangeActive(ctx, token.from, token.to)) {
+          ctx.revealKeys.push(`t:autolink:${token.from}:${token.to}`)
+          el.dataset.pairId = String(pairId)
+          parent.appendChild(makeMarkerSpan(pairId, 'open', '<'))
+          writeText(el, ctx, body[0], body[1])
+          parent.appendChild(el)
+          parent.appendChild(makeMarkerSpan(pairId, 'close', '>'))
+        } else {
+          markHiddenPair(el, pairId, '<', '>')
+          writeText(el, ctx, body[0], body[1])
+          parent.appendChild(el)
+        }
       } else {
         writeText(el, ctx, body[0], body[1])
         parent.appendChild(el)
@@ -925,18 +1062,42 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
       const href = (token.href ?? '').replace(/^<|>$/g, '')
       if (/^(?:https?:|mailto:)/i.test(href)) el.setAttribute('href', href)
       const inner = token.inner ?? [token.from + 1, token.from + 1]
+      const emptyLabel = inner[1] <= inner[0]
       if (mode === 'editable') {
+        const active = emptyLabel
+          ? isRangeActive(ctx, token.from, token.to)
+          : isRangeActive(ctx, token.from + 1, token.to - 1)
         const pairId = ++ctx.nextPairId
-        el.dataset.pairId = String(pairId)
-        parent.appendChild(makeMarkerSpan(pairId, 'open', '['))
-        if (inner[1] > inner[0]) render(el, ctx, inner[0], inner[1])
-        parent.appendChild(el)
-        parent.appendChild(makeMarkerSpan(pairId, 'close', text.slice(inner[1], token.to)))
+        if (active) {
+          ctx.revealKeys.push(`t:link:${token.from}:${token.to}`)
+          el.dataset.pairId = String(pairId)
+          parent.appendChild(makeMarkerSpan(pairId, 'open', '['))
+          if (!emptyLabel) render(el, ctx, inner[0], inner[1])
+          parent.appendChild(el)
+          parent.appendChild(makeMarkerSpan(pairId, 'close', text.slice(inner[1], token.to)))
+        } else if (emptyLabel) {
+          el.dataset.mdSource = text.slice(token.from, token.to)
+          el.dataset.srcFrom = String(token.from)
+          el.dataset.srcTo = String(token.to)
+          if (token.hrefRange) writeText(el, ctx, token.hrefRange[0], token.hrefRange[1])
+          const urlMark = markClassCovering(ctx.marks, inner[1], token.to)
+          if (urlMark) el.classList.add(urlMark)
+          parent.appendChild(el)
+        } else {
+          markHiddenPair(el, pairId, '[', text.slice(inner[1], token.to))
+          render(el, ctx, inner[0], inner[1])
+          const urlMark = markClassCovering(ctx.marks, inner[1], token.to)
+          if (urlMark) el.classList.add(urlMark)
+          parent.appendChild(el)
+        }
         break
       }
       // 空文字的链接把地址顶上来，否则格子里什么都看不见
-      if (inner[1] > inner[0]) render(el, ctx, inner[0], inner[1])
+      if (!emptyLabel) render(el, ctx, inner[0], inner[1])
       else if (token.hrefRange) writeText(el, ctx, token.hrefRange[0], token.hrefRange[1])
+      // 若查找命中隐藏的链接地址部分，给链接本身挂上高亮类
+      const urlMark = markClassCovering(ctx.marks, inner[1], token.to)
+      if (urlMark) el.classList.add(urlMark)
       parent.appendChild(el)
       break
     }
@@ -944,7 +1105,21 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
       const tag = token.tag
       if (!tag) break
       if (tag.closing) {
-        if (mode === 'editable') parent.appendChild(document.createTextNode(text.slice(token.from, token.to)))
+        if (mode === 'editable') {
+          const raw = text.slice(token.from, token.to)
+          if (isRangeActive(ctx, token.from, token.to)) {
+            ctx.revealKeys.push(`t:htmlclose:${token.from}:${token.to}`)
+            parent.appendChild(document.createTextNode(raw))
+          } else {
+            const span = document.createElement('span')
+            span.className = 'cm-md-comment-hidden'
+            span.style.display = 'none'
+            span.dataset.mdSource = raw
+            span.dataset.srcFrom = String(token.from)
+            span.dataset.srcTo = String(token.to)
+            parent.appendChild(span)
+          }
+        }
         break
       }
       if (token.inner) {
@@ -967,11 +1142,18 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
           const pairId = ++ctx.nextPairId
           const openTag = text.slice(token.from, token.inner[0])
           const closeTag = text.slice(token.inner[1], token.to)
-          el.dataset.pairId = String(pairId)
-          parent.appendChild(makeMarkerSpan(pairId, 'open', openTag))
-          parent.appendChild(el)
-          render(el, ctx, token.inner[0], token.inner[1])
-          parent.appendChild(makeMarkerSpan(pairId, 'close', closeTag))
+          if (isRangeActive(ctx, token.from, token.to)) {
+            ctx.revealKeys.push(`t:html:${token.from}:${token.to}`)
+            el.dataset.pairId = String(pairId)
+            parent.appendChild(makeMarkerSpan(pairId, 'open', openTag))
+            parent.appendChild(el)
+            render(el, ctx, token.inner[0], token.inner[1])
+            parent.appendChild(makeMarkerSpan(pairId, 'close', closeTag))
+          } else {
+            markHiddenPair(el, pairId, openTag, closeTag)
+            parent.appendChild(el)
+            render(el, ctx, token.inner[0], token.inner[1])
+          }
           break
         }
         parent.appendChild(el)
@@ -987,7 +1169,11 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
         const img = document.createElement('img')
         const resolved = resolveImageSrc(imgAttr(raw, 'src') ?? '', base)
         img.alt = imgAttr(raw, 'alt') ?? ''
-        if (mode === 'editable') img.dataset.mdSource = raw
+        if (mode === 'editable') {
+          img.dataset.mdSource = raw
+          img.dataset.srcFrom = String(token.from)
+          img.dataset.srcTo = String(token.to)
+        }
         const width = Number.parseInt(imgAttr(raw, 'width') ?? '', 10)
         if (width > 0) img.setAttribute('width', String(width))
         const className = markClassCovering(ctx.marks, token.from, token.to)
@@ -1003,7 +1189,11 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
           break
         }
         const br = document.createElement('br')
-        if (mode === 'editable') br.dataset.mdSource = text.slice(token.from, token.to)
+        if (mode === 'editable') {
+          br.dataset.mdSource = text.slice(token.from, token.to)
+          br.dataset.srcFrom = String(token.from)
+          br.dataset.srcTo = String(token.to)
+        }
         parent.appendChild(br)
         recordWhole(ctx, ATOM.br, token.from, token.to)
         break
@@ -1014,7 +1204,19 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
     }
     case 'comment':
       if (mode === 'editable') {
-        parent.appendChild(makeMarkerSpan(null, null, text.slice(token.from, token.to)))
+        const raw = text.slice(token.from, token.to)
+        if (isRangeActive(ctx, token.from, token.to)) {
+          ctx.revealKeys.push(`t:comment:${token.from}:${token.to}`)
+          parent.appendChild(makeMarkerSpan(null, null, raw))
+        } else {
+          const span = document.createElement('span')
+          span.className = 'cm-md-comment-hidden'
+          span.style.display = 'none'
+          span.dataset.mdSource = raw
+          span.dataset.srcFrom = String(token.from)
+          span.dataset.srcTo = String(token.to)
+          parent.appendChild(span)
+        }
       }
       break
   }
@@ -1024,7 +1226,11 @@ function emitToken(parent: HTMLElement, ctx: RenderContext, token: Token): void 
 function appendHtmlAtom(parent: HTMLElement, ctx: RenderContext, html: string, from: number, to: number): void {
   const el = document.createElement('span')
   el.className = 'cm-md-html-inline'
-  if (ctx.mode === 'editable') el.dataset.mdSource = html
+  if (ctx.mode === 'editable') {
+    el.dataset.mdSource = html
+    el.dataset.srcFrom = String(from)
+    el.dataset.srcTo = String(to)
+  }
   const className = markClassCovering(ctx.marks, from, to)
   if (className) el.classList.add(className)
   el.appendChild(sanitizeHTML(html))
@@ -1059,6 +1265,8 @@ export function renderCell(
     spans: [],
     mode: 'cell',
     nextPairId: 0,
+    selection: null,
+    revealKeys: [],
   }
   render(cell, ctx, 0, source.length)
   const extracted = extractCell(cell)
@@ -1085,18 +1293,79 @@ export function renderOutlineInline(
     spans: [],
     mode: 'outline',
     nextPairId: 0,
+    selection: null,
+    revealKeys: [],
   }
   render(container, ctx, 0, source.length)
 }
 
-/** 表格格子点击进入编辑时调用：保留格式样式并将 Markdown 标记压淡显形。 */
+/** 纯计算选区在指定单元格源码下应当显形的构造指纹（零 DOM 分配，供 selectionchange 短路判定）。 */
+export function editableRevealKey(
+  source: string,
+  selection: CellSelection | null,
+  inlineMath: boolean,
+  loose: boolean,
+): string {
+  if (!selection) return ''
+  const scanned = scan(source, inlineMath)
+  const pairs = pairDelimiters(source, scanned, loose)
+  const keys: string[] = []
+  const hit = (from: number, to: number): boolean => selection.from >= from && selection.to <= to
+
+  for (const pair of pairs) {
+    if (hit(pair.revealFrom, pair.revealTo)) {
+      keys.push(`p:${pair.from}:${pair.len}:${pair.closeFrom}`)
+    }
+  }
+  for (const token of scanned.tokenAt.values()) {
+    switch (token.kind) {
+      case 'escape':
+      case 'entity':
+      case 'code':
+      case 'math':
+      case 'autolink':
+      case 'comment':
+        if (hit(token.from, token.to)) keys.push(`t:${token.kind}:${token.from}:${token.to}`)
+        break
+      case 'link': {
+        const inner = token.inner ?? [token.from + 1, token.from + 1]
+        const emptyLabel = inner[1] <= inner[0]
+        const active = emptyLabel ? hit(token.from, token.to) : hit(token.from + 1, token.to - 1)
+        if (active) keys.push(`t:link:${token.from}:${token.to}`)
+        break
+      }
+      case 'html': {
+        const tag = token.tag
+        if (!tag) break
+        if (tag.closing) {
+          if (hit(token.from, token.to)) keys.push(`t:htmlclose:${token.from}:${token.to}`)
+          break
+        }
+        if (token.inner) {
+          const otherAttrs = tag.attrs.replace(/\sstyle\s*=\s*(?:"[^"]*"|'[^']*')/i, '').trim()
+          const semantic = HTML_SEMANTIC[tag.name]
+          if ((semantic || !(otherAttrs || tag.name === 'svg' || tag.name === 'picture')) && hit(token.from, token.to)) {
+            keys.push(`t:html:${token.from}:${token.to}`)
+          }
+        }
+        break
+      }
+    }
+  }
+  keys.sort()
+  return keys.join('|')
+}
+
+/** 表格格子编辑态渲染：与正文一致，仅光标/选区落入对应短语区间时才将 Markdown 标记压淡显形。 */
 export function renderCellEditable(
   cell: HTMLElement,
   source: string,
   base: string | null,
   inlineMath: boolean,
   loose: boolean,
-): void {
+  selection: CellSelection | null = null,
+  marks: readonly CellSearchSpan[] = [],
+): string {
   cell.replaceChildren()
   const scanned = scan(source, inlineMath)
   const ctx: RenderContext = {
@@ -1104,14 +1373,18 @@ export function renderCellEditable(
     base,
     scanned,
     pairAt: new Map(pairDelimiters(source, scanned, loose).map((pair) => [pair.from, pair])),
-    marks: [],
+    marks,
     pieces: [],
     spans: [],
     mode: 'editable',
     nextPairId: 0,
+    selection,
+    revealKeys: [],
   }
   render(cell, ctx, 0, source.length)
   cell.dataset.ctRevealed = '1'
+  ctx.revealKeys.sort()
+  return ctx.revealKeys.join('|')
 }
 
 // ─── 结算：把格子里的改动落回源码 ────────────────────────────────────────────
@@ -1261,8 +1534,8 @@ function looksPlain(source: string): boolean {
   return !/[*_~=`\[\]()<>$\\&]/.test(source)
 }
 
-/** 从显形编辑态的单元格 DOM 还原最新的 Markdown 源码。 */
-function extractEditableCellSource(cell: HTMLElement): string {
+/** 收集编辑态单元格中因内容删空且标记未改而需自动收起的配对 ID。 */
+function collectAutoCollapsedPairs(cell: HTMLElement): Set<string> {
   const opens = new Map<string, HTMLElement>()
   const closes = new Map<string, HTMLElement>()
   const bodies = new Map<string, HTMLElement>()
@@ -1276,7 +1549,7 @@ function extractEditableCellSource(cell: HTMLElement): string {
   const hasRealContent = (node: Node): boolean => {
     if (node.nodeType === Node.TEXT_NODE) return (node as CharacterData).data.length > 0
     if (!(node instanceof HTMLElement)) return false
-    if (node.dataset.mdSource) return true
+    if (node.dataset.mdSource !== undefined) return true
     if (node.dataset.pairOpen || node.dataset.pairClose) return false
     const pid = node.dataset.pairId
     if (pid && autoCollapsed.has(pid)) return false
@@ -1286,14 +1559,18 @@ function extractEditableCellSource(cell: HTMLElement): string {
     return false
   }
 
-  // 从最深层往上（reverse order）收起内容为空且标记未被用户改动过的配对
   const pairIds = [...new Set([...opens.keys(), ...closes.keys(), ...bodies.keys()])].reverse()
   for (const id of pairIds) {
+    const bodyEl = bodies.get(id)
+    if (bodyEl && bodyEl.dataset.hiddenPair === '1') {
+      if (bodyEl.tagName === 'A') continue
+      if (!hasRealContent(bodyEl)) autoCollapsed.add(id)
+      continue
+    }
     const openEl = opens.get(id)
     const closeEl = closes.get(id)
     if (!openEl || !closeEl) continue
     if (openEl.textContent !== openEl.dataset.origMarker || closeEl.textContent !== closeEl.dataset.origMarker) continue
-    const bodyEl = bodies.get(id)
     if (!bodyEl) {
       autoCollapsed.add(id)
       continue
@@ -1301,7 +1578,6 @@ function extractEditableCellSource(cell: HTMLElement): string {
     // 空文字链接 `[](url)` 只要地址还在，绝不因文字为空而把整条链接清空
     if (bodyEl.tagName === 'A') continue
     if (bodyEl.classList.contains('cm-md-math-source')) {
-      // 公式节点本身就包着 open/code/close，只检查除开闭标记外的文本是否为空
       let hasBody = false
       for (let c = bodyEl.firstChild; c; c = c.nextSibling) {
         if (c instanceof HTMLElement && (c.dataset.pairOpen || c.dataset.pairClose)) continue
@@ -1312,31 +1588,116 @@ function extractEditableCellSource(cell: HTMLElement): string {
       autoCollapsed.add(id)
     }
   }
+  return autoCollapsed
+}
 
+/** 按编辑态单元格 DOM 统一顺序流式输出源码，同时支持精确记录选区锚点偏移。 */
+function traverseEditableCell(
+  cell: HTMLElement,
+  opts: {
+    anchorNode?: Node | null
+    anchorOffset?: number
+    focusNode?: Node | null
+    focusOffset?: number
+    trimTrailing?: boolean
+  } = {},
+): { source: string; rawLength: number; anchor: number; focus: number } {
+  const autoCollapsed = collectAutoCollapsedPairs(cell)
   const parts: string[] = []
+  let len = 0
+  let anchor = -1
+  let focus = -1
   const emitted = new WeakSet<Node>()
+
+  const checkPoint = (node: Node, offset: number): void => {
+    if (opts.anchorNode === node && opts.anchorOffset === offset && anchor < 0) anchor = len
+    if (opts.focusNode === node && opts.focusOffset === offset && focus < 0) focus = len
+  }
+
+  const push = (str: string): void => {
+    if (!str) return
+    parts.push(str)
+    len += str.length
+  }
+
+  const hasText = (node: Node): boolean => {
+    if (node.nodeType === Node.TEXT_NODE) return (node as CharacterData).data.length > 0
+    if (!(node instanceof HTMLElement)) return false
+    if (node.dataset.mdSource !== undefined) return true
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (hasText(c)) return true
+    }
+    return false
+  }
+
   const walk = (node: Node): void => {
     if (emitted.has(node)) return
     emitted.add(node)
     if (node.nodeType === Node.TEXT_NODE) {
-      parts.push((node as CharacterData).data)
+      const data = (node as CharacterData).data
+      if (opts.anchorNode === node && anchor < 0) {
+        anchor = len + Math.max(0, Math.min(data.length, opts.anchorOffset ?? 0))
+      }
+      if (opts.focusNode === node && focus < 0) {
+        focus = len + Math.max(0, Math.min(data.length, opts.focusOffset ?? 0))
+      }
+      push(data)
       return
     }
     if (!(node instanceof HTMLElement)) return
     if (node.classList.contains('cm-md-col-resizer')) return
     if (node.dataset.mdSource !== undefined) {
-      parts.push(node.dataset.mdSource)
+      const raw = node.dataset.mdSource
+      if (opts.anchorNode === node && anchor < 0) {
+        anchor = len + ((opts.anchorOffset ?? 0) === 0 ? 0 : raw.length)
+      }
+      if (opts.focusNode === node && focus < 0) {
+        focus = len + ((opts.focusOffset ?? 0) === 0 ? 0 : raw.length)
+      }
+      if (opts.anchorNode && node.contains(opts.anchorNode) && anchor < 0) anchor = len
+      if (opts.focusNode && node.contains(opts.focusNode) && focus < 0) focus = len
+      push(raw)
       return
     }
     if (node.dataset.pairOpen && autoCollapsed.has(node.dataset.pairOpen)) return
     if (node.dataset.pairClose && autoCollapsed.has(node.dataset.pairClose)) return
     if (node.dataset.pairId && autoCollapsed.has(node.dataset.pairId)) return
 
-    for (let c = node.firstChild; c; c = c.nextSibling) {
+    if (node.dataset.hiddenPair === '1') {
+      const openText = node.dataset.mdOpen ?? ''
+      const padLeft = node.dataset.mdPadLeft ?? ''
+      const padRight = node.dataset.mdPadRight ?? ''
+      const closeText = node.dataset.mdClose ?? ''
+      push(openText + padLeft)
+      const children = Array.from(node.childNodes)
+      for (let i = 0; i < children.length; i++) {
+        checkPoint(node, i)
+        walk(children[i])
+      }
+      checkPoint(node, children.length)
+      push(padRight + closeText)
+      return
+    }
+
+    if (node.dataset.mdEscape !== undefined) {
+      if (hasText(node)) push(node.dataset.mdEscape)
+      const children = Array.from(node.childNodes)
+      for (let i = 0; i < children.length; i++) {
+        checkPoint(node, i)
+        walk(children[i])
+      }
+      checkPoint(node, children.length)
+      return
+    }
+
+    const children = Array.from(node.childNodes)
+    for (let i = 0; i < children.length; i++) {
+      checkPoint(node, i)
+      const c = children[i]
       walk(c)
       // 若在已渲染的 body 元素与它未改动的闭标记之间夹了裸文本节点（如 strong.after(TextNode)），
       // 先输出闭标记再输出后面的普通文本，保证格式区间不越界扩吃
-      if (c instanceof HTMLElement && c.dataset.pairId && !autoCollapsed.has(c.dataset.pairId)) {
+      if (c instanceof HTMLElement && c.dataset.pairId && !c.dataset.hiddenPair && !autoCollapsed.has(c.dataset.pairId)) {
         const pid = c.dataset.pairId
         const next = c.nextSibling
         const afterNext = next?.nextSibling
@@ -1349,9 +1710,151 @@ function extractEditableCellSource(cell: HTMLElement): string {
         }
       }
     }
+    checkPoint(node, children.length)
+  }
+
+  walk(cell)
+  const raw = parts.join('')
+  const source = opts.trimTrailing ? raw.replace(/\r?\n/g, '<br>').trim() : raw.replace(/\r?\n/g, '<br>')
+  return {
+    source,
+    rawLength: len,
+    anchor: anchor < 0 ? len : anchor,
+    focus: focus < 0 ? len : focus,
+  }
+}
+
+/** 从编辑态单元格 DOM 还原最新的 Markdown 源码。 */
+function extractEditableCellSource(cell: HTMLElement): string {
+  return traverseEditableCell(cell, { trimTrailing: true }).source
+}
+
+/** 读取编辑态单元格当前 DOM 与选区，返回完整源码及精确字符偏移。 */
+export function editableCellSelectionToSource(cell: HTMLElement): {
+  source: string
+  anchor: number
+  focus: number
+  from: number
+  to: number
+} | null {
+  const sel = window.getSelection()
+  if (!sel || !sel.anchorNode || !cell.contains(sel.anchorNode)) return null
+  const result = traverseEditableCell(cell, {
+    anchorNode: sel.anchorNode,
+    anchorOffset: sel.anchorOffset,
+    focusNode: sel.focusNode,
+    focusOffset: sel.focusOffset,
+    trimTrailing: false,
+  })
+  const anchor = Math.max(0, Math.min(result.rawLength, result.anchor))
+  const focus = Math.max(0, Math.min(result.rawLength, result.focus))
+  return {
+    source: result.source,
+    anchor,
+    focus,
+    from: Math.min(anchor, focus),
+    to: Math.max(anchor, focus),
+  }
+}
+
+/** 把编辑态单元格内的源码偏移反向映射为 DOM 选区端点（折叠光标避开 .cm-md-marker 尾部）。 */
+function resolveDomPointAtSourceOffset(
+  cell: HTMLElement,
+  targetOffset: number,
+  avoidMarkerEnd: boolean,
+): { node: Node; offset: number } | null {
+  let acc = 0
+  let hit: { node: Node; offset: number } | null = null
+  let fallback: { node: Node; offset: number } | null = null
+  const inMarker = (node: Node): boolean =>
+    node.parentElement !== null && node.parentElement.closest('.cm-md-marker') !== null
+
+  const walk = (node: Node): void => {
+    if (hit) return
+    if (node.nodeType === Node.TEXT_NODE) {
+      const len = (node as CharacterData).data.length
+      if (acc + len >= targetOffset) {
+        const offset = Math.max(0, Math.min(len, targetOffset - acc))
+        const point = { node, offset }
+        if (avoidMarkerEnd && offset === len && inMarker(node)) {
+          fallback = point
+          acc += len
+          return
+        }
+        hit = point
+        return
+      }
+      acc += len
+      return
+    }
+    if (!(node instanceof HTMLElement)) return
+    if (node.classList.contains('cm-md-col-resizer')) return
+    if (node.dataset.mdSource !== undefined) {
+      const len = node.dataset.mdSource.length
+      if (acc + len >= targetOffset && node.parentNode) {
+        const idx = Array.prototype.indexOf.call(node.parentNode.childNodes, node)
+        hit = { node: node.parentNode, offset: targetOffset <= acc ? idx : idx + 1 }
+        return
+      }
+      acc += len
+      return
+    }
+    if (node.dataset.hiddenPair === '1') {
+      acc += (node.dataset.mdOpen?.length ?? 0) + (node.dataset.mdPadLeft?.length ?? 0)
+      for (let c = node.firstChild; c; c = c.nextSibling) {
+        walk(c)
+        if (hit) return
+      }
+      acc += (node.dataset.mdPadRight?.length ?? 0) + (node.dataset.mdClose?.length ?? 0)
+      return
+    }
+    if (node.dataset.mdEscape !== undefined) {
+      acc += node.dataset.mdEscape.length
+      for (let c = node.firstChild; c; c = c.nextSibling) {
+        walk(c)
+        if (hit) return
+      }
+      return
+    }
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      walk(c)
+      if (hit) return
+    }
   }
   walk(cell)
-  return parts.join('').replace(/\r?\n/g, '<br>').trim()
+  return hit ?? fallback
+}
+
+export function placeSelectionAtSourceOffsets(cell: HTMLElement, anchorOffset: number, focusOffset: number): boolean {
+  const sel = window.getSelection()
+  if (!sel) return false
+  const collapsed = anchorOffset === focusOffset
+  const anchor = resolveDomPointAtSourceOffset(cell, anchorOffset, collapsed)
+  const focus = collapsed ? anchor : resolveDomPointAtSourceOffset(cell, focusOffset, false)
+  if (!anchor || !focus) return false
+  try {
+    if (collapsed) {
+      const range = document.createRange()
+      range.setStart(anchor.node, anchor.offset)
+      range.collapse(true)
+      sel.removeAllRanges()
+      sel.addRange(range)
+    } else if (typeof sel.setBaseAndExtent === 'function') {
+      sel.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset)
+    } else {
+      const range = document.createRange()
+      const forward = anchorOffset <= focusOffset
+      const start = forward ? anchor : focus
+      const end = forward ? focus : anchor
+      range.setStart(start.node, start.offset)
+      range.setEnd(end.node, end.offset)
+      sel.removeAllRanges()
+      sel.addRange(range)
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**

@@ -430,6 +430,123 @@ try {
   const eofOk = { rendered: await ev(`!!document.querySelector('#editor .cm-md-table-widget')`), doc: await doc() }
   report.check('文末无尾换行表格改完提交后保持渲染不退源码', eofOk.rendered === true && eofOk.doc.includes('**9**'), JSON.stringify(eofOk))
 
+  // ── v2.8.3 表格按光标短语暂显 + 嵌套/共享边界 + 切源码不丢改动 + 行尾转义管子 ──
+  const PHRASE_DOC = [
+    '| 混合格式 | 管子测试 |',
+    '| --- | --- |',
+    '| 普通前置 **加粗短语** 中间 *斜体* `代码` $x^2$ [链接](https://a.b) ***粗斜体*** 末尾 | 甲 \\| |',
+    '',
+    '尾行',
+  ].join('\n')
+  await setDoc(PHRASE_DOC)
+  await ev(`(() => { const c = document.querySelector('#editor .cm-content'); const v = (c.cmTile || c.cmView).root.view; v.dispatch({ selection: { anchor: ${PHRASE_DOC.length} }, scrollIntoView: false }); return true })()`)
+  await sleep(350)
+
+  // 1. 行尾 `\|` 保留字面管子
+  const pipeCellText = await ev(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[1].textContent`)
+  report.check('v2.8.3 行尾转义管子 \\| 渲染不被误剥', pipeCellText === '甲 |', JSON.stringify(pipeCellText))
+
+  // 2. 点击「普通前置」：零标记显形
+  const plainPt = await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]
+    const tn = td.firstChild
+    const r = document.createRange()
+    r.setStart(tn, 2); r.setEnd(tn, 3)
+    const rect = r.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  })()`)
+  await click(plainPt.x, plainPt.y)
+  await sleep(250)
+  const plainReveal = JSON.parse(await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]
+    return JSON.stringify({
+      editing: td.getAttribute('contenteditable') !== null,
+      markers: [...td.querySelectorAll('.cm-md-marker')].map((e) => e.textContent),
+      hasMathWidget: !!td.querySelector('.katex'),
+    })
+  })()`))
+  report.check('v2.8.3 点击表格普通文字：零标记显形，公式保持渲染',
+    plainReveal.editing && plainReveal.markers.length === 0 && plainReveal.hasMathWidget,
+    JSON.stringify(plainReveal))
+
+  // 3. 同格内点到 **加粗短语**：仅该短语的 ** 显形，斜体/代码/公式/链接/粗斜体仍隐藏
+  const boldPt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0].querySelector('strong')`)
+  await click(boldPt.x, boldPt.y)
+  await sleep(250)
+  const boldReveal = JSON.parse(await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]
+    return JSON.stringify({
+      markers: [...td.querySelectorAll('.cm-md-marker')].map((e) => e.textContent),
+      hasMathWidget: !!td.querySelector('.katex'),
+    })
+  })()`))
+  report.check('v2.8.3 点击表格 **加粗短语**：仅该短语显形 **，其他格式保持干净',
+    boldReveal.markers.join('|') === '**|**' && boldReveal.hasMathWidget,
+    JSON.stringify(boldReveal))
+
+  // 4. 同格内点击 *斜体*：收起前一个 **，仅显形 *
+  const emPt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0].querySelector('em')`)
+  await click(emPt.x, emPt.y)
+  await sleep(250)
+  const emReveal = JSON.parse(await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]
+    return JSON.stringify({
+      markers: [...td.querySelectorAll('.cm-md-marker')].map((e) => e.textContent),
+    })
+  })()`))
+  report.check('v2.8.3 同格点击 *斜体*：自动收起加粗标记并仅显形 *',
+    emReveal.markers.join('|') === '*|*',
+    JSON.stringify(emReveal))
+
+  // 5. 同格内点击公式 $x^2$：显形公式源码 $x^2$ 且保留 .cm-md-math-source
+  const mathPt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0].querySelector('.cm-md-math')`)
+  await click(mathPt.x, mathPt.y)
+  await sleep(250)
+  const mathReveal = JSON.parse(await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]
+    return JSON.stringify({
+      markers: [...td.querySelectorAll('.cm-md-marker')].map((e) => e.textContent),
+      mathSrc: td.querySelector('.cm-md-math-source')?.textContent ?? null,
+    })
+  })()`))
+  report.check('v2.8.3 同格点击公式：显形 $x^2$ 源码并收起其他标记',
+    mathReveal.markers.join('|') === '$|$' && mathReveal.mathSrc === '$x^2$',
+    JSON.stringify(mathReveal))
+
+  // 6. 同格内点击 ***粗斜体***：共享边界联动显形两层定界符（总计 6 个 *）
+  const biPt = await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]
+    const els = [...td.querySelectorAll('em strong')]
+    const r = els[els.length - 1].getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  })()`)
+  await click(biPt.x, biPt.y)
+  await sleep(250)
+  const biReveal = JSON.parse(await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]
+    return JSON.stringify({
+      markers: [...td.querySelectorAll('.cm-md-marker')].map((e) => e.textContent),
+    })
+  })()`))
+  report.check('v2.8.3 表格 ***粗斜体*** 共享边界联动显形两层标记',
+    biReveal.markers.join('') === '******',
+    JSON.stringify(biReveal))
+
+  // 7. 编辑中不失焦直接按 Ctrl+/ 切源码模式：改动自动提交不丢失
+  await ev(`(() => {
+    const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]
+    td.firstChild.data = '改过前置 '
+    return true
+  })()`)
+  await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true, cancelable: true }))`)
+  await sleep(300)
+  const srcVal = await ev(`document.getElementById('source-editor')?.value ?? ''`)
+  report.check('v2.8.3 表格编辑态直接切源码模式：改动先提交不丢失',
+    srcVal.includes('改过前置') && srcVal.includes('**加粗短语**') && srcVal.includes('***粗斜体***'),
+    srcVal.slice(0, 200))
+  await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true, cancelable: true }))`)
+  await sleep(300)
+
   const errors = JSON.parse(await ev(`JSON.stringify(window.__verifyErrors ?? [])`))
   report.check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))
 } finally {

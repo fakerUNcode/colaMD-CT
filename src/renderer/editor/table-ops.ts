@@ -16,8 +16,16 @@
 import { keymap, type EditorView } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
 import { Prec, type EditorState } from '@codemirror/state'
-import { commitCellSource, renderCell, renderCellEditable, cellMapOf } from './cell-inline'
-import { dialectField, documentFileUrlField, remeasureView } from './live-preview'
+import {
+  commitCellSource,
+  editableCellSelectionToSource,
+  editableRevealKey,
+  placeSelectionAtSourceOffsets,
+  renderCell,
+  renderCellEditable,
+  cellMapOf,
+} from './cell-inline'
+import { cellSearchMarksAt, dialectField, documentFileUrlField, remeasureView, stripOuterPipes } from './live-preview'
 import type { TableAlign, TableDensity, TableLayoutEntry, TableLayoutValue, TableVAlign } from '../../shared/settings-types'
 
 export type ColumnAlign = 'left' | 'center' | 'right' | 'default'
@@ -46,7 +54,7 @@ function tableContinuationPrefix(doc: EditorState['doc'], tableFrom: number): st
 
 /** 一行源码按未转义 `|` 拆单元格；`\|` 还原成字面量。与 live-preview 的 parseTableCells 同规矩。 */
 function splitRow(line: string): string[] {
-  const trimmed = stripTableLinePrefix(line).trim().replace(/^\|/, '').replace(/\|$/, '')
+  const { text: trimmed } = stripOuterPipes(stripTableLinePrefix(line).trim())
   const cells: string[] = []
   let current = ''
   for (let i = 0; i < trimmed.length; i++) {
@@ -548,11 +556,16 @@ interface CellEdit {
   base: string | null
   inlineMath: boolean
   looseEmphasis: boolean
+  origSource: string
+  revealKey: string
+  composing: boolean
+  updatingReveal: boolean
 }
 
 let cellEdit: CellEdit | null = null
-/** 要接着聚焦的格子（Tab/Enter 重建后 / 点击新格子）。click 有值 = 按点击坐标摆光标。 */
-let pendingCellFocus: { view: EditorView; row: number; col: number; click?: { x: number; y: number } } | null = null
+let cellSelectionListenerInstalled = false
+/** 要接着聚焦的格子（Tab/Enter 重建后 / 点击新格子）。sourceOffset 有值 = 按 mousedown 当场算出的源码偏移。 */
+let pendingCellFocus: { view: EditorView; row: number; col: number; click?: { x: number; y: number }; sourceOffset?: number | null } | null = null
 
 function tableCellAt(table: HTMLTableElement, row: number, col: number): HTMLTableCellElement | null {
   const tr = table.querySelectorAll('tr')[row]
@@ -608,66 +621,137 @@ function displayOffsetAtPoint(td: HTMLElement, point: Range): number {
   return count
 }
 
-/** 在显形编辑态格子里按源码字符偏移落光标（尽量落在正文文本节点内，不卡进 .cm-md-marker 尾部）。 */
-function placeCaretAtSourceOffset(td: HTMLElement, targetOffset: number): boolean {
-  let acc = 0
-  let targetRange: Range | null = null
-  let fallbackRange: Range | null = null
-  const inMarker = (node: Node): boolean =>
-    node.parentElement !== null && node.parentElement.closest('.cm-md-marker') !== null
-  const walk = (node: Node): void => {
-    if (targetRange) return
-    if (node.nodeType === Node.TEXT_NODE) {
-      const len = (node as CharacterData).data.length
-      if (acc + len >= targetOffset) {
-        const offset = Math.max(0, Math.min(len, targetOffset - acc))
-        const range = document.createRange()
-        range.setStart(node, offset)
-        range.collapse(true)
-        // 若恰好落在 .cm-md-marker 尾部（如点击 **加粗** 首个字或闭侧 ** 之后的字），
-        // 先记作兜底并继续往后找紧邻正文节点开头，避免新打的字落进灰色标记 span 内
-        if (offset === len && inMarker(node)) {
-          fallbackRange = range
-          acc += len
-          return
-        }
-        targetRange = range
-        return
-      }
-      acc += len
-      return
+/** 计算渲染态格子里某原子元素（如 `.cm-md-math`）在显示文字中的精确下标，避免 KaTeX 内层嵌套干扰 `caretRangeFromPoint`。 */
+function displayOffsetOfElement(td: HTMLElement, target: Element): number {
+  let count = 0
+  let found = -1
+  const walk = (node: Node): boolean => {
+    if (node === target) {
+      found = count
+      return true
     }
-    if (node instanceof HTMLElement && node.classList.contains('cm-md-col-resizer')) return
-    if (node instanceof HTMLElement && node.dataset.mdSource !== undefined) {
-      const len = node.dataset.mdSource.length
-      if (acc + len >= targetOffset && node.parentNode) {
-        const idx = Array.prototype.indexOf.call(node.parentNode.childNodes, node)
-        const range = document.createRange()
-        range.setStart(node.parentNode, targetOffset <= acc ? idx : idx + 1)
-        range.collapse(true)
-        targetRange = range
-        return
-      }
-      acc += len
-      return
+    if (node.nodeType === Node.TEXT_NODE) {
+      count += (node as CharacterData).data.length
+      return false
+    }
+    if (!(node instanceof Element)) return false
+    if (node.classList.contains('cm-md-col-resizer')) return false
+    if (
+      node.tagName === 'IMG'
+      || node.tagName === 'BR'
+      || node.classList.contains('cm-md-math')
+      || node.classList.contains('cm-md-html-inline')
+    ) {
+      count += 1
+      return false
     }
     for (let c = node.firstChild; c; c = c.nextSibling) {
-      walk(c)
-      if (targetRange) return
+      if (walk(c)) return true
     }
+    return false
   }
   walk(td)
-  const finalRange = targetRange ?? fallbackRange
-  if (!finalRange) return false
-  const sel = window.getSelection()
-  sel?.removeAllRanges()
-  sel?.addRange(finalRange)
-  return true
+  return found
 }
 
-function focusCell(view: EditorView, table: HTMLTableElement, row: number, col: number, click?: { x: number; y: number }): void {
+function currentCellMarks(edit: { view: EditorView; from: number; to: number; row: number; col: number }) {
+  if (!Number.isFinite(edit.from) || !Number.isFinite(edit.to)) return []
+  if (edit.from < 0 || edit.to > edit.view.state.doc.length || edit.from >= edit.to) return []
+  const rawTable = edit.view.state.doc.sliceString(edit.from, edit.to)
+  return cellSearchMarksAt(edit.view.state, edit.from, rawTable, edit.row, edit.col)
+}
+
+function rerenderCellReveal(
+  edit: CellEdit,
+  source: string,
+  anchor: number,
+  focus: number,
+): void {
+  const from = Math.min(anchor, focus)
+  const to = Math.max(anchor, focus)
+  const marks = source === edit.origSource ? currentCellMarks(edit) : []
+  edit.updatingReveal = true
+  try {
+    const resizer = edit.td.querySelector(':scope > .cm-md-col-resizer')
+    edit.revealKey = renderCellEditable(
+      edit.td,
+      source,
+      edit.base,
+      edit.inlineMath,
+      edit.looseEmphasis,
+      { from, to },
+      marks,
+    )
+    if (resizer) edit.td.appendChild(resizer)
+    placeSelectionAtSourceOffsets(edit.td, anchor, focus)
+  } finally {
+    edit.updatingReveal = false
+  }
+}
+
+function onCellSelectionChange(): void {
+  const edit = cellEdit
+  if (!edit || edit.composing || edit.updatingReveal) return
+  if (document.activeElement !== edit.td) return
+  const info = editableCellSelectionToSource(edit.td)
+  if (!info) return
+  const nextKey = editableRevealKey(info.source, { from: info.from, to: info.to }, edit.inlineMath, edit.looseEmphasis)
+  if (nextKey === edit.revealKey) return
+  rerenderCellReveal(edit, info.source, info.anchor, info.focus)
+}
+
+function ensureCellSelectionListener(): void {
+  if (cellSelectionListenerInstalled || typeof document === 'undefined') return
+  cellSelectionListenerInstalled = true
+  document.addEventListener('selectionchange', onCellSelectionChange)
+}
+
+function onCellCompositionStart(this: HTMLTableCellElement): void {
+  if (cellEdit && cellEdit.td === this) cellEdit.composing = true
+}
+
+function onCellCompositionEnd(this: HTMLTableCellElement): void {
+  if (cellEdit && cellEdit.td === this) {
+    cellEdit.composing = false
+    onCellSelectionChange()
+  }
+}
+
+function sourceOffsetAtClick(td: HTMLElement, x: number, y: number): number | null {
+  const oldMap = cellMapOf(td)
+  if (!oldMap || oldMap.spans.length === 0) return null
+  const mathEl = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>('.cm-md-math')
+  if (mathEl && td.contains(mathEl)) {
+    const disp = displayOffsetOfElement(td, mathEl)
+    const span = disp >= 0 && disp < oldMap.spans.length ? oldMap.spans[disp] : null
+    if (span) {
+      const rect = mathEl.getBoundingClientRect()
+      const frac = rect.width > 0 ? Math.min(1, Math.max(0, (x - rect.left) / rect.width)) : 0
+      return span[0] + Math.round(frac * (span[1] - span[0]))
+    }
+  }
+  if (document.caretRangeFromPoint) {
+    const point = document.caretRangeFromPoint(x, y)
+    if (point && td.contains(point.startContainer)) {
+      const disp = displayOffsetAtPoint(td, point)
+      if (disp < oldMap.spans.length) return oldMap.spans[disp][0]
+      return oldMap.spans[oldMap.spans.length - 1][1]
+    }
+  }
+  return null
+}
+
+function focusCell(
+  view: EditorView,
+  table: HTMLTableElement,
+  row: number,
+  col: number,
+  click?: { x: number; y: number },
+  precomputedSourceOffset?: number | null,
+): void {
   const td = tableCellAt(table, row, col)
   if (!td) return
+  ensureCellSelectionListener()
   const from = Number(table.dataset.sourceFrom)
   const to = Number(table.dataset.sourceTo)
   const base = view.state.field(documentFileUrlField, false) ?? null
@@ -675,27 +759,30 @@ function focusCell(view: EditorView, table: HTMLTableElement, row: number, col: 
   const inlineMath = dialect?.inlineMath ?? true
   const looseEmphasis = dialect?.looseEmphasis ?? true
 
-  let sourceOffset: number | null = null
-  if (click && document.caretRangeFromPoint) {
-    const point = document.caretRangeFromPoint(click.x, click.y)
-    const oldMap = cellMapOf(td)
-    if (point && td.contains(point.startContainer) && oldMap && oldMap.spans.length > 0) {
-      const disp = displayOffsetAtPoint(td, point)
-      if (disp < oldMap.spans.length) {
-        sourceOffset = oldMap.spans[disp][0]
-      } else {
-        sourceOffset = oldMap.spans[oldMap.spans.length - 1][1]
-      }
-    }
+  let sourceOffset: number | null = precomputedSourceOffset !== undefined ? precomputedSourceOffset : null
+  if (sourceOffset === null && click) {
+    sourceOffset = sourceOffsetAtClick(td, click.x, click.y)
   }
 
-  const model = Number.isFinite(from) && Number.isFinite(to)
-    ? parseTableModel(view.state.doc.sliceString(from, to))
-    : null
+  const validRange = Number.isFinite(from) && Number.isFinite(to) && from >= 0 && to <= view.state.doc.length && from < to
+  const rawTableSource = validRange ? view.state.doc.sliceString(from, to) : ''
+  const model = validRange ? parseTableModel(rawTableSource) : null
   const cellSource = model?.rows[row]?.[col]
+  const effectiveOffset = sourceOffset !== null ? sourceOffset : (cellSource?.length ?? 0)
+  const marks = validRange ? cellSearchMarksAt(view.state, from, rawTableSource, row, col) : []
+
+  let revealKey = ''
   if (cellSource !== undefined) {
     const resizer = td.querySelector(':scope > .cm-md-col-resizer')
-    renderCellEditable(td, cellSource, base, inlineMath, looseEmphasis)
+    revealKey = renderCellEditable(
+      td,
+      cellSource,
+      base,
+      inlineMath,
+      looseEmphasis,
+      { from: effectiveOffset, to: effectiveOffset },
+      marks,
+    )
     if (resizer) td.appendChild(resizer)
   }
 
@@ -710,39 +797,49 @@ function focusCell(view: EditorView, table: HTMLTableElement, row: number, col: 
     base,
     inlineMath,
     looseEmphasis,
+    origSource: cellSource ?? '',
+    revealKey,
+    composing: false,
+    updatingReveal: true,
   }
-  td.setAttribute('contenteditable', 'plaintext-only')
-  td.classList.add('cm-md-cell-editing')
-  if (!td.dataset.ctWired) {
-    td.dataset.ctWired = '1'
-    td.addEventListener('keydown', onCellKeydown)
-    td.addEventListener('blur', onCellBlur)
-  }
-  td.focus()
-  if (sourceOffset !== null && placeCaretAtSourceOffset(td, sourceOffset)) {
-    return
-  }
-  const sel = window.getSelection()
-  if (click && document.caretRangeFromPoint) {
-    const point = document.caretRangeFromPoint(click.x, click.y)
-    if (point && td.contains(point.startContainer) && sel) {
-      sel.removeAllRanges()
-      sel.addRange(point)
+  try {
+    td.setAttribute('contenteditable', 'plaintext-only')
+    td.classList.add('cm-md-cell-editing')
+    if (!td.dataset.ctWired) {
+      td.dataset.ctWired = '1'
+      td.addEventListener('keydown', onCellKeydown)
+      td.addEventListener('blur', onCellBlur)
+      td.addEventListener('compositionstart', onCellCompositionStart)
+      td.addEventListener('compositionend', onCellCompositionEnd)
+    }
+    td.focus()
+    if (cellSource !== undefined && placeSelectionAtSourceOffsets(td, effectiveOffset, effectiveOffset)) {
       return
     }
+    const sel = window.getSelection()
+    if (click && document.caretRangeFromPoint) {
+      const point = document.caretRangeFromPoint(click.x, click.y)
+      if (point && td.contains(point.startContainer) && sel) {
+        sel.removeAllRanges()
+        sel.addRange(point)
+        return
+      }
+    }
+    // 默认光标放末尾（Tab/Enter 顺延的手感；表头格需落在列宽拖拽把手之前）
+    const range = document.createRange()
+    const resizerTail = td.querySelector(':scope > .cm-md-col-resizer')
+    if (resizerTail) {
+      range.setStartBefore(resizerTail)
+      range.collapse(true)
+    } else {
+      range.selectNodeContents(td)
+      range.collapse(false)
+    }
+    sel?.removeAllRanges()
+    sel?.addRange(range)
+  } finally {
+    if (cellEdit && cellEdit.td === td) cellEdit.updatingReveal = false
   }
-  // 默认光标放末尾（Tab/Enter 顺延的手感；表头格需落在列宽拖拽把手之前）
-  const range = document.createRange()
-  const resizerTail = td.querySelector(':scope > .cm-md-col-resizer')
-  if (resizerTail) {
-    range.setStartBefore(resizerTail)
-    range.collapse(true)
-  } else {
-    range.selectNodeContents(td)
-    range.collapse(false)
-  }
-  sel?.removeAllRanges()
-  sel?.addRange(range)
 }
 
 function onCellBlur(this: HTMLTableCellElement): void {
@@ -757,8 +854,10 @@ export function commitCellEdit(next: { row: number; col: number } | null): void 
   edit.td.removeAttribute('contenteditable')
   edit.td.classList.remove('cm-md-cell-editing')
   const wasRevealed = edit.td.dataset.ctRevealed === '1'
-  const rawSource = edit.view.state.doc.sliceString(edit.from, edit.to)
-  const model = parseTableModel(rawSource)
+  const validRange = Number.isFinite(edit.from) && Number.isFinite(edit.to)
+    && edit.from >= 0 && edit.to <= edit.view.state.doc.length && edit.from < edit.to
+  const rawSource = validRange ? edit.view.state.doc.sliceString(edit.from, edit.to) : ''
+  const model = validRange ? parseTableModel(rawSource) : null
   if (model && model.rows[edit.row]) {
     const before = model.rows[edit.row][edit.col]
     const text = commitCellSource(edit.td, before)
@@ -776,10 +875,11 @@ export function commitCellEdit(next: { row: number; col: number } | null): void 
       return // 重建后的 toDOM → applyPendingCellFocus（下一帧）接手
     }
     if (wasRevealed) {
-      // 未改动任何字符：原地恢复干净的渲染态 DOM（收起显形的 Markdown 标记），不派发任何事务
+      // 未改动任何字符：原地恢复干净的渲染态 DOM（收起显形的 Markdown 标记并保留查找高亮），不派发任何事务
       const resizer = edit.td.querySelector(':scope > .cm-md-col-resizer')
+      const marks = cellSearchMarksAt(edit.view.state, edit.from, rawSource, edit.row, edit.col)
       edit.td.replaceChildren()
-      renderCell(edit.td, before, edit.base, edit.inlineMath, edit.looseEmphasis)
+      renderCell(edit.td, before, edit.base, edit.inlineMath, edit.looseEmphasis, marks)
       if (resizer) edit.td.appendChild(resizer)
     }
   } else {
@@ -807,7 +907,7 @@ export function applyPendingCellFocus(table: HTMLTableElement): void {
     pendingFocusScheduled = false
     const mounted = document.querySelector(`.cm-md-table-widget[data-source-from="${from}"]`)
     if (mounted instanceof HTMLTableElement && mounted.isConnected) {
-      focusCell(pending.view, mounted, pending.row, pending.col, pending.click)
+      focusCell(pending.view, mounted, pending.row, pending.col, pending.click, pending.sourceOffset)
     }
   })
 }
@@ -887,12 +987,29 @@ export function beginCellEdit(view: EditorView, widget: HTMLElement, e: MouseEve
   if (rowIndex < 0 || colIndex < 0) return false
   const table = widget as HTMLTableElement
 
-  // 已在编辑这一格：交给浏览器按点击位置摆光标（原生行为，随点随动）
-  if (cellEdit && cellEdit.td === cellEl) return 'same'
+  // 已在编辑这一格：若点击的是未显形的行内公式，按横向比例落位并立即显形；否则交给浏览器原生摆光标
+  if (cellEdit && cellEdit.td === cellEl && cellEl instanceof HTMLElement) {
+    const mathEl = target.closest<HTMLElement>('.cm-md-math[data-src-from]')
+    if (mathEl && cellEl.contains(mathEl)) {
+      const mFrom = Number(mathEl.dataset.srcFrom)
+      const mTo = Number(mathEl.dataset.srcTo)
+      if (Number.isFinite(mFrom) && Number.isFinite(mTo) && mTo > mFrom) {
+        const rect = mathEl.getBoundingClientRect()
+        const frac = rect.width > 0 ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0.5
+        const targetOffset = Math.min(mTo, mFrom + Math.round(frac * (mTo - mFrom)))
+        const info = editableCellSelectionToSource(cellEl)
+        const source = info?.source ?? cellEdit.origSource
+        rerenderCellReveal(cellEdit, source, targetOffset, targetOffset)
+        return 'new'
+      }
+    }
+    return 'same'
+  }
 
-  // 先结算上一格：文本有变会触发重建，用 pending（含点击坐标）把焦点与光标
-  // 接到本格的新 DOM 上；没变就在下一帧直接聚焦当前表
-  pendingCellFocus = { view, row: rowIndex, col: colIndex, click: { x: e.clientX, y: e.clientY } }
+  // 先在 mousedown 当场算出目标格内的源码偏移（前格收起标记可能改变列宽，下一帧再查 coordinates 会偏移！）
+  const targetTd = cellEl instanceof HTMLTableCellElement ? cellEl : null
+  const precomputedOffset = targetTd ? sourceOffsetAtClick(targetTd, e.clientX, e.clientY) : null
+  pendingCellFocus = { view, row: rowIndex, col: colIndex, click: { x: e.clientX, y: e.clientY }, sourceOffset: precomputedOffset }
   commitCellEdit(null)
   if (!cellEdit) applyPendingCellFocus(table)
   return 'new'

@@ -23,7 +23,7 @@ import { searchStateField, type SearchState } from './search-highlight'
 import { sanitizeHTML, cleanStyle } from './html-sanitize'
 import { attachImageLoading } from './image-render'
 import {
-  renderCell, mathElement, decodeEntity, resolveImageSrc, parseHtmlTag, HTML_SEMANTIC, HTML_VOID, noteCellOffset,
+  renderCell, mathElement, decodeEntity, resolveImageSrc, parseHtmlTag, HTML_SEMANTIC, HTML_VOID, noteCellMap,
   type CellSearchSpan,
 } from './cell-inline'
 import { IMG_TAG_RE, imageSource, parseMarkdownImage, type ImageAlign, type ImageBlend } from '../../shared/image-syntax'
@@ -726,6 +726,35 @@ function extractMermaidFence(state: EditorState, node: { from: number; to: numbe
   return code.trim() ? code : null
 }
 
+/** 剥除表格行首与行尾未转义的外层管道符（保留行尾 `\|` 字面转义管子）。 */
+export function stripOuterPipes(trimmedLine: string): { text: string; strippedLead: boolean } {
+  const strippedLead = trimmedLine.startsWith('|')
+  let text = strippedLead ? trimmedLine.slice(1) : trimmedLine
+  if (text.endsWith('|')) {
+    let backslashes = 0
+    for (let i = text.length - 2; i >= 0 && text[i] === '\\'; i--) backslashes++
+    if ((backslashes & 1) === 0) text = text.slice(0, -1)
+  }
+  return { text, strippedLead }
+}
+
+/** 计算渲染态表格某一行某一列在当前 searchState 下的局部查找高亮区间。 */
+export function cellSearchMarksAt(
+  state: EditorState,
+  tableFrom: number,
+  tableSource: string,
+  row: number,
+  col: number,
+): CellSearchSpan[] {
+  const marks = searchSpansIn(state, tableFrom, tableFrom + tableSource.length)
+  if (marks.length === 0) return []
+  const rows = parseTableCells(tableSource)
+  if (rows.length < 2) return []
+  const srcRow = row === 0 ? 0 : row + 1
+  const cell = rows[srcRow]?.[col]
+  return cell ? cellMarks(cell, tableFrom, marks) : []
+}
+
 class TableWidget extends WidgetType {
   private readonly marksKey: string
 
@@ -741,7 +770,7 @@ class TableWidget extends WidgetType {
     super()
     this.marksKey = marks.length === 0
       ? ''
-      : marks.map((mark) => `${mark.from}:${mark.to}${mark.current ? '*' : ''}`).join(',')
+      : marks.map((mark) => `${mark.from - this.from}:${mark.to - this.from}${mark.current ? '*' : ''}`).join(',')
   }
 
   eq(other: TableWidget): boolean {
@@ -766,7 +795,7 @@ class TableWidget extends WidgetType {
       const th = document.createElement('th')
       th.style.textAlign = alignOf(rows[1]?.[index]?.text ?? '')
       renderCell(th, cell.text, this.base, this.inlineMath, this.looseEmphasis, cellMarks(cell, this.from, this.marks))
-      noteCellOffset(th, cell.map[0] ?? 0)
+      noteCellMap(th, cell.map)
       headRow.appendChild(th)
     })
     thead.appendChild(headRow)
@@ -780,7 +809,7 @@ class TableWidget extends WidgetType {
         const cell = row[i]
         if (cell) {
           renderCell(td, cell.text, this.base, this.inlineMath, this.looseEmphasis, cellMarks(cell, this.from, this.marks))
-          noteCellOffset(td, cell.map[0] ?? 0)
+          noteCellMap(td, cell.map)
         }
         tr.appendChild(td)
       }
@@ -811,8 +840,8 @@ function parseTableCells(source: string): TableCell[][] {
     if (body.trim() === '') continue
     const trimmedLine = body.trim()
     const leadSpaces = body.length - body.trimStart().length
-    const trimmed = trimmedLine.replace(/^\|/, '').replace(/\|$/, '')
-    const offset = lineOffset + quoteLen + leadSpaces + (trimmedLine.startsWith('|') ? 1 : 0)
+    const { text: trimmed, strippedLead } = stripOuterPipes(trimmedLine)
+    const offset = lineOffset + quoteLen + leadSpaces + (strippedLead ? 1 : 0)
     const cells: TableCell[] = []
     let current = ''
     let map: number[] = []
@@ -2641,9 +2670,9 @@ export const livePreviewField = StateField.define<DecorationSet>({
       return buildDecorationsFull(tr.state, flashValue)
     }
 
-    // 1. 文档未变化且非解析推进（或解析未推进但伴随选区 / 焦点 / 搜索 / 闪烁）
-    const parsedLenNow = parsed && !tr.docChanged ? syntaxTree(tr.state).length : meta.parsedLength
-    if (!tr.docChanged && (!parsed || parsedLenNow <= meta.parsedLength)) {
+    // 1. 文档未变化且非解析推进（或伴随选区 / 焦点 / 搜索 / 闪烁）
+    const liveTreeLen = syntaxTree(tr.state).length
+    if (!tr.docChanged && liveTreeLen <= meta.parsedLength) {
       if (!flash && !searchChanged && !focusChanged) {
         if (!tr.selection) return deco
         if (activeZonesKey(tr.state, meta.zones, meta.front) === activeZonesKey(tr.startState, meta.zones, meta.front)) {
@@ -2673,6 +2702,8 @@ export const livePreviewField = StateField.define<DecorationSet>({
             }
           })
         }
+        collectSearchHitRegions(prevSearch, meta.tables, dirty)
+        collectSearchHitRegions(nextSearch, meta.tables, dirty)
         collectSearchHitRegions(prevSearch, meta.searchTargets, dirty)
         collectSearchHitRegions(nextSearch, meta.searchTargets, dirty)
       }
@@ -2693,17 +2724,35 @@ export const livePreviewField = StateField.define<DecorationSet>({
       )
     }
 
-    // 2. 惰性语法解析往前推进（!tr.docChanged && parsed && parsedLenNow > meta.parsedLength）
-    if (!tr.docChanged && parsed) {
-      const newLen = parsedLenNow
-      const newlyParsed = tr.state.doc.sliceString(meta.parsedLength, newLen)
+    // 2. 惰性语法解析往前推进（!tr.docChanged && liveTreeLen > meta.parsedLength）
+    if (!tr.docChanged && (parsed || searchChanged || focusChanged || Boolean(tr.selection))) {
+      const newlyParsed = tr.state.doc.sliceString(meta.parsedLength, liveTreeLen)
       if (newlyParsed.includes(']:')) {
         return buildDecorationsFull(tr.state, flashValue)
       }
-      const dirty: Range[] = [{ from: Math.max(0, meta.parsedLength - 1), to: newLen }]
+      const dirty: Range[] = [{ from: Math.max(0, meta.parsedLength - 1), to: liveTreeLen }]
+      if (flash) {
+        if (prevFlash && prevFlash.to <= tr.state.doc.length) dirty.push(prevFlash)
+        if (flashValue && flashValue.to <= tr.state.doc.length) dirty.push(flashValue)
+      }
       if (focusChanged || tr.selection) {
         for (const r of meta.activeRegions) dirty.push(r)
         collectSelectionHitRegions(tr.state, meta.zones, meta.extras, meta.front, dirty)
+      }
+      if (searchChanged) {
+        for (const r of meta.activeRegions) dirty.push(r)
+        const matchesReplaced = (nextSearch?.matches ?? null) !== (prevSearch?.matches ?? null)
+        if (matchesReplaced && meta.tables.size > 0) {
+          meta.tables.between(0, tr.state.doc.length, (from, to) => {
+            if (searchSpansIn(tr.state, from, to).length > 0 || searchSpansIn(tr.startState, from, to).length > 0) {
+              dirty.push({ from, to })
+            }
+          })
+        }
+        collectSearchHitRegions(prevSearch, meta.tables, dirty)
+        collectSearchHitRegions(nextSearch, meta.tables, dirty)
+        collectSearchHitRegions(prevSearch, meta.searchTargets, dirty)
+        collectSearchHitRegions(nextSearch, meta.searchTargets, dirty)
       }
       return patchDecorations(
         tr.state,
@@ -2711,7 +2760,7 @@ export const livePreviewField = StateField.define<DecorationSet>({
         meta,
         dirty,
         flashValue,
-        newLen,
+        liveTreeLen,
         meta.zones,
         meta.extras,
         meta.tables,
@@ -2719,6 +2768,9 @@ export const livePreviewField = StateField.define<DecorationSet>({
         meta.activeRegions,
       )
     }
+
+    // 文档未变化但语法树刚推进且无显式触发（等待 parseRefresh 或下一次交互一并修补）
+    if (!tr.docChanged) return deco
 
     // 3. 文档发生编辑（tr.docChanged）
     if (needsFullRebuildOnEdit(tr, meta, pagesNow)) {
@@ -2730,6 +2782,14 @@ export const livePreviewField = StateField.define<DecorationSet>({
     const mappedExtras = meta.extras.map(tr.changes)
     const mappedTables = meta.tables.map(tr.changes)
     const mappedTargets = meta.searchTargets.map(tr.changes)
+    const mappedParsedLength = Math.min(tr.newDoc.length, tr.changes.mapPos(meta.parsedLength, 1))
+
+    if (liveTreeLen > mappedParsedLength) {
+      const newlyParsed = tr.newDoc.sliceString(mappedParsedLength, liveTreeLen)
+      if (newlyParsed.includes(']:')) {
+        return buildDecorationsFull(tr.state, flashValue)
+      }
+    }
 
     const mappedActive: Range[] = []
     for (const r of meta.activeRegions) {
@@ -2739,6 +2799,9 @@ export const livePreviewField = StateField.define<DecorationSet>({
     }
 
     const dirty: Range[] = [...mappedActive]
+    if (liveTreeLen > mappedParsedLength) {
+      dirty.push({ from: Math.max(0, mappedParsedLength - 1), to: liveTreeLen })
+    }
     const oldTree = syntaxTree(tr.startState)
     tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
       // 映射旧树上的顶层块，避免删掉空行或拆开块时遗漏旧装饰
@@ -2782,9 +2845,12 @@ export const livePreviewField = StateField.define<DecorationSet>({
     if (searchChanged) {
       if ((nextSearch?.matches ?? null) !== (prevSearch?.matches ?? null) && mappedTables.size > 0) {
         mappedTables.between(0, tr.newDoc.length, (from, to) => {
-          if (searchSpansIn(tr.state, from, to).length > 0) dirty.push({ from, to })
+          if (searchSpansIn(tr.state, from, to).length > 0 || searchSpansIn(tr.startState, from, to).length > 0) {
+            dirty.push({ from, to })
+          }
         })
       }
+      collectSearchHitRegions(nextSearch, mappedTables, dirty)
       collectSearchHitRegions(nextSearch, mappedTargets, dirty)
     }
 
@@ -2794,7 +2860,7 @@ export const livePreviewField = StateField.define<DecorationSet>({
       meta,
       dirty,
       flashValue,
-      syntaxTree(tr.state).length,
+      liveTreeLen,
       mappedZones,
       mappedExtras,
       mappedTables,
@@ -2861,6 +2927,8 @@ const parseRefresh = ViewPlugin.fromClass(class {
   private attempts = 0
   update(update: ViewUpdate) {
     const tree = syntaxTree(update.state)
+    if (tree.length < this.lastRefreshed) this.lastRefreshed = tree.length
+    if (tree.length < this.parsed) this.parsed = tree.length
     const grew = tree.length > this.parsed
     this.parsed = tree.length
     const viewportEnd = update.view.viewport.to
