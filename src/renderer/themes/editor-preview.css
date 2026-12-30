@@ -797,6 +797,28 @@ body:not(.theme-dark):not(.theme-solarized-dark):not(.theme-nord):not(.theme-gru
   padding: 0.1em 0.3em;
 }
 
+/* 表格与公式内的查找高亮：保证在 code / mark / a / img / math-error 上均有高对比度视觉反馈 */
+.cm-content .cm-md-table-widget .search-match,
+.cm-content .cm-md-math.search-match {
+  background: var(--search-match-bg);
+  border-radius: 2px;
+}
+
+.cm-content .cm-md-table-widget .search-match-current,
+.cm-content .cm-md-math.search-match-current {
+  background: var(--search-match-current-bg);
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--link-color) 55%, transparent);
+}
+
+.cm-content .cm-md-table-widget img.search-match {
+  outline: 2px solid color-mix(in srgb, var(--link-color) 50%, transparent);
+}
+
+.cm-content .cm-md-table-widget img.search-match-current {
+  outline: 2px solid var(--link-color);
+}
+
 /* ======= 属性区 ======= */
 
 /*

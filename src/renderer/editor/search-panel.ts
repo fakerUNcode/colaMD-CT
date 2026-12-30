@@ -10,6 +10,7 @@
 
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
 import { RangeSetBuilder, type StateEffect } from '@codemirror/state'
+import { forceParsing, syntaxTree } from '@codemirror/language'
 import { getEditorView } from './editor'
 import { setSearchHighlight, moveSearchCurrent, setSearchState, SEARCH_MATCH_DECO, SEARCH_CURRENT_DECO, type SearchMatch } from './search-highlight'
 import { getUiLanguage, type UiLanguage } from '../ui-language'
@@ -51,6 +52,8 @@ export class SearchPanel {
   private matches: SearchMatch[] = []
   private currentIndex = -1
   private visible = false
+  private replacing = false
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor() {
     this.container = document.createElement('div')
@@ -185,7 +188,91 @@ export class SearchPanel {
     this.replaceInput.select()
   }
 
+  isVisible(): boolean {
+    return this.visible
+  }
+
+  /** 文档改动或切换源码/渲染模式后重新计算匹配与高亮，不夺焦点、默认不滚动。 */
+  refresh(scroll = false): void {
+    if (!this.visible || this.replacing) return
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
+    const query = this.input.value
+    const sourceEditor = this.getSourceEditor()
+    if (sourceEditor) {
+      this.clearDecorations()
+      this.matches = query ? findSearchMatches(sourceEditor.value, query) : []
+      this.currentIndex = this.matches.length > 0
+        ? Math.min(Math.max(0, this.currentIndex), this.matches.length - 1)
+        : -1
+      this.updateCount()
+      return
+    }
+    const view = getEditorView()
+    if (!view) return
+    const prevFrom = this.matches[this.currentIndex]?.from ?? -1
+    if (!query) {
+      this.matches = []
+      this.currentIndex = -1
+      this.clearDecorations()
+      this.updateCount()
+      return
+    }
+    this.matches = findSearchMatches(view.state.doc.toString(), query)
+    if (this.matches.length === 0) {
+      this.currentIndex = -1
+      this.clearDecorations()
+      this.updateCount()
+      return
+    }
+    if (prevFrom >= 0) {
+      let best = 0
+      let bestDist = Infinity
+      for (let i = 0; i < this.matches.length; i++) {
+        const dist = Math.abs(this.matches[i].from - prevFrom)
+        if (dist < bestDist) {
+          bestDist = dist
+          best = i
+        }
+      }
+      this.currentIndex = best
+    } else {
+      this.currentIndex = 0
+    }
+    this.highlight(view, scroll)
+    this.updateCount()
+  }
+
+  scheduleRefresh(): void {
+    if (!this.visible || this.replacing) return
+    if (this.refreshTimer) clearTimeout(this.refreshTimer)
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null
+      this.refresh(false)
+    }, 30)
+  }
+
+  /** 切换文档/标签页时清空搜索状态与高亮并隐藏面板，不主动抢焦点。 */
+  resetForDocumentSwitch(): void {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
+    this.container.style.display = 'none'
+    this.visible = false
+    this.clearDecorations()
+    this.matches = []
+    this.currentIndex = -1
+    this.countEl.textContent = ''
+  }
+
   hide(): void {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer)
+      this.refreshTimer = null
+    }
     this.container.style.display = 'none'
     this.visible = false
     this.clearDecorations()
@@ -205,18 +292,23 @@ export class SearchPanel {
     if (this.currentIndex < 0 || this.currentIndex >= this.matches.length) return
     const sourceEditor = this.getSourceEditor()
     const replacement = this.replaceInput.value
-    if (sourceEditor) {
+    this.replacing = true
+    try {
+      if (sourceEditor) {
+        const match = this.matches[this.currentIndex]
+        sourceEditor.setRangeText(replacement, match.from, match.to, 'select')
+        sourceEditor.dispatchEvent(new Event('input', { bubbles: true }))
+        this.searchSourceEditor(this.input.value, sourceEditor)
+        return
+      }
+      const view = getEditorView()
+      if (!view) return
       const match = this.matches[this.currentIndex]
-      sourceEditor.setRangeText(replacement, match.from, match.to, 'select')
-      sourceEditor.dispatchEvent(new Event('input', { bubbles: true }))
-      this.searchSourceEditor(this.input.value, sourceEditor)
-      return
+      view.dispatch({ changes: { from: match.from, to: match.to, insert: replacement } })
+      this.search()
+    } finally {
+      this.replacing = false
     }
-    const view = getEditorView()
-    if (!view) return
-    const match = this.matches[this.currentIndex]
-    view.dispatch({ changes: { from: match.from, to: match.to, insert: replacement } })
-    this.search()
   }
 
   private replaceAll(): void {
@@ -224,21 +316,26 @@ export class SearchPanel {
     if (!query || this.matches.length === 0) return
     const sourceEditor = this.getSourceEditor()
     const replacement = this.replaceInput.value
-    if (sourceEditor) {
-      sourceEditor.value = sourceEditor.value.replace(new RegExp(escapeRegExp(query), 'gi'), () => replacement)
-      sourceEditor.dispatchEvent(new Event('input', { bubbles: true }))
-      this.searchSourceEditor(query, sourceEditor)
-      return
+    this.replacing = true
+    try {
+      if (sourceEditor) {
+        sourceEditor.value = sourceEditor.value.replace(new RegExp(escapeRegExp(query), 'gi'), () => replacement)
+        sourceEditor.dispatchEvent(new Event('input', { bubbles: true }))
+        this.searchSourceEditor(query, sourceEditor)
+        return
+      }
+      const view = getEditorView()
+      if (!view) return
+      // 从后往前替，前面的改动就不会挪动后面匹配项的偏移量
+      const changes = this.matches
+        .slice()
+        .sort((a, b) => b.from - a.from)
+        .map((match) => ({ from: match.from, to: match.to, insert: replacement }))
+      view.dispatch({ changes })
+      this.search()
+    } finally {
+      this.replacing = false
     }
-    const view = getEditorView()
-    if (!view) return
-    // 从后往前替，前面的改动就不会挪动后面匹配项的偏移量
-    const changes = this.matches
-      .slice()
-      .sort((a, b) => b.from - a.from)
-      .map((match) => ({ from: match.from, to: match.to, insert: replacement }))
-    view.dispatch({ changes })
-    this.search()
   }
   private btn(text: string, className: string, onClick: () => void): HTMLButtonElement {
     const button = document.createElement('button')
@@ -316,6 +413,12 @@ export class SearchPanel {
    * 而这些块里的文字是被 widget 换掉了的。
    */
   private highlight(view: NonNullable<ReturnType<typeof getEditorView>>, scroll = false): void {
+    const current = this.matches[this.currentIndex]
+    const treeLen = syntaxTree(view.state).length
+    const targetTo = current ? current.to : 0
+    if (targetTo > treeLen || view.viewport.to > treeLen) {
+      forceParsing(view, Math.min(view.state.doc.length, Math.max(view.viewport.to, targetTo + 4096)), 120)
+    }
     const builder = new RangeSetBuilder<Decoration>()
     for (let index = 0; index < this.matches.length; index++) {
       const match = this.matches[index]
@@ -325,7 +428,6 @@ export class SearchPanel {
       setSearchHighlight.of(builder.finish()),
       setSearchState.of({ matches: this.matches, current: this.currentIndex }),
     ]
-    const current = this.matches[this.currentIndex]
     if (scroll && current) effects.push(EditorView.scrollIntoView(current.from, { y: 'center' }))
     view.dispatch({ effects })
   }
@@ -335,6 +437,11 @@ export class SearchPanel {
     prevMatch: SearchMatch | null,
     nextMatch: SearchMatch | null,
   ): void {
+    const treeLen = syntaxTree(view.state).length
+    const targetTo = nextMatch ? nextMatch.to : 0
+    if (targetTo > treeLen || view.viewport.to > treeLen) {
+      forceParsing(view, Math.min(view.state.doc.length, Math.max(view.viewport.to, targetTo + 4096)), 120)
+    }
     const effects: StateEffect<unknown>[] = [
       moveSearchCurrent.of({ prev: prevMatch, next: nextMatch }),
       setSearchState.of({ matches: this.matches, current: this.currentIndex }),

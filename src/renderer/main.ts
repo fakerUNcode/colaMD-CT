@@ -20,7 +20,7 @@ import {
   handleTextareaImageDrop,
   insertPickedImagesInTextarea,
 } from './editor/image-input'
-import { loadTableWidthsFor, runTableMenuAction, setRememberTableWidths, type TableAction } from './editor/table-ops'
+import { commitCellEdit, loadTableWidthsFor, runTableMenuAction, setRememberTableWidths, type TableAction } from './editor/table-ops'
 import { applyImageMenuAction } from './editor/image-info'
 import { primeDialect, remeasureView, setDialectEffect } from './editor/live-preview'
 import { setupAppMenu, bindModuleButtons, refreshCustomThemes, MENU_MODULES } from './app-menu'
@@ -107,6 +107,7 @@ let panelMode: 'files' | 'outline' = 'files'
 const PANEL_HIDE_FALLBACK_MS = 500
 let panelMotionReady = false
 let panelHideCleanup: (() => void) | null = null
+let activeSearchPanel: SearchPanel | null = null
 let outlineUpdateTimer: ReturnType<typeof setTimeout> | null = null
 let outlineUpdateRaf = false
 // Outline doubles as a reading-progress view (#64): the entry for the section
@@ -535,6 +536,8 @@ function renderTabBar(): void {
 }
 
 function showBlankDocument(): void {
+  commitCellEdit(null)
+  activeSearchPanel?.resetForDocumentSwitch()
   stopSlideshowIfPresenting()
   exitSourceMode()
   // A blank document carries no properties block from the one before it.
@@ -592,9 +595,11 @@ function ensureTab(): DocumentTab {
 }
 
 async function openNewTab(): Promise<void> {
+  commitCellEdit(null)
   const previous = activeTab()
   captureActiveTab()
   if (!await saveTabForLeaving(previous)) return
+  activeSearchPanel?.resetForDocumentSwitch()
   const tab: DocumentTab = {
     id: `tab-${nextTabId++}`,
     filePath: null,
@@ -646,12 +651,14 @@ async function refreshDocumentFileUrl(): Promise<void> {
 
 async function activateTab(id: string): Promise<void> {
   if (switchingTab || id === activeTabId) return
+  commitCellEdit(null)
   stopSlideshowIfPresenting()
   const target = tabs.find((tab) => tab.id === id)
   if (!target) return
   const previous = activeTab()
   captureActiveTab()
   if (!await saveTabForLeaving(previous)) return
+  activeSearchPanel?.resetForDocumentSwitch()
   switchingTab = true
   try {
     // Point the window at the incoming document first: this re-points the file
@@ -721,6 +728,7 @@ async function closeTab(id: string): Promise<void> {
   if (index < 0) return
   const tab = tabs[index]
   if (tab.id === activeTabId) {
+    commitCellEdit(null)
     captureActiveTab()
     if (!await saveTabForLeaving(tab)) return
     if (tab.dirty && !tab.filePath && !confirmDiscardUntitled()) return
@@ -968,6 +976,7 @@ async function runAutosave(): Promise<void> {
 }
 
 async function saveCurrent(saveAs = false): Promise<boolean> {
+  commitCellEdit(null)
   const revision = documentRevision
   const content = getFileContent()
   const expectedPath = currentFilePath
@@ -1154,6 +1163,7 @@ function caretViewportOffset(fraction: number, height: number, lineHeight: numbe
 }
 
 function toggleSourceMode(): void {
+  commitCellEdit(null)
   if (sourceModeActive) {
     const ta = sourceEl()
     const { selectionStart, selectionEnd, selectionDirection } = ta
@@ -1202,6 +1212,7 @@ function toggleSourceMode(): void {
   }
   updateWordCount()
   scheduleOutlineUpdate()
+  if (activeSearchPanel?.isVisible()) activeSearchPanel.refresh(false)
 }
 
 function cancelPendingPanelHide(): void {
@@ -1934,6 +1945,7 @@ function getExportSnapshot(content: string): {
 }
 
 async function exportCurrentHTML(): Promise<void> {
+  commitCellEdit(null)
   const wasSourceMode = sourceModeActive
   const sourceScrollRatio = wasSourceMode ? scrollRatio(sourceEl()) : 0
   const content = getContent()
@@ -1958,6 +1970,7 @@ async function exportCurrentHTML(): Promise<void> {
 }
 
 async function exportCurrentImage(preset: 'desktop' | 'mobile'): Promise<void> {
+  commitCellEdit(null)
   const wasSourceMode = sourceModeActive
   const sourceScrollRatio = wasSourceMode ? scrollRatio(sourceEl()) : 0
   const content = getContent()
@@ -1981,6 +1994,7 @@ async function exportCurrentImage(preset: 'desktop' | 'mobile'): Promise<void> {
 // first, or the export would print whatever was on screen before it was typed.
 window.__colamdSlidesExport = {
   enter: async () => {
+    commitCellEdit(null)
     if (sourceModeActive) {
       const content = getContent()
       exitSourceMode()
@@ -2011,6 +2025,7 @@ window.__colamdExportDocumentHTML = (): string => {
 
 window.__colamdPrintExport = {
   enter: async () => {
+    commitCellEdit(null)
     setCleanExport(true)
     await enterPaperLayout()
   },
@@ -2105,6 +2120,7 @@ async function init(): Promise<void> {
   applyEditorFont(loadSavedEditorFont())
 
   const searchPanel = new SearchPanel()
+  activeSearchPanel = searchPanel
   searchPanel.setLanguage(language)
   api.onSearch(() => searchPanel.show())
   // 查找三件套：菜单（编辑→查找下一个/上一个/替换）经这三条 channel 进来
@@ -2441,6 +2457,7 @@ async function init(): Promise<void> {
     if (!applyingProgrammaticChange) setDirty()
     scheduleWordCountUpdate()
     scheduleOutlineUpdate()
+    if (!applyingProgrammaticChange && activeSearchPanel?.isVisible()) activeSearchPanel.scheduleRefresh()
   })
   const wcBtn = wordCountEl()
   wcBtn.addEventListener('mouseenter', () => { if (wordCountDirty) updateWordCount() })
@@ -2562,9 +2579,13 @@ async function init(): Promise<void> {
 
   api.onMenuSave(() => { void saveCurrent() })
   api.onMenuSaveAs(() => { void saveCurrent(true) })
-  api.onMenuExportPDF(() => api.exportPDF())
+  api.onMenuExportPDF(() => {
+    commitCellEdit(null)
+    api.exportPDF()
+  })
   api.onMenuExportHTML(() => { void exportCurrentHTML() })
   api.onMenuExportDOCX(async () => {
+    commitCellEdit(null)
     // Diagrams are drawn again for the page rather than reused from the screen
     // (src/renderer/editor/mermaid-export.ts), so this awaits a render per
     // diagram before the save dialog opens.

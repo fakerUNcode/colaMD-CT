@@ -288,7 +288,7 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
     // 单元格里的行内公式外面还套着一层 `<span class="cm-md-math">`，整棵克隆会
     // 把它带出去（#198 合进来之后暴露的），所以先拆外壳再清把手、剥类名。
     const clone = table.cloneNode(true) as HTMLElement
-    for (const resizer of Array.from(clone.querySelectorAll('.cm-md-col-resizer'))) {
+    for (const resizer of Array.from(clone.querySelectorAll('.cm-md-col-resizer, .cm-md-marker, .cm-md-comment-hidden'))) {
       resizer.remove()
     }
     for (const colgroup of Array.from(clone.querySelectorAll('colgroup'))) {
@@ -302,6 +302,11 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
       tr.style.removeProperty('--cm-row-line-height')
       if (!tr.getAttribute('style')) tr.removeAttribute('style')
     }
+    for (const matchSpan of Array.from(clone.querySelectorAll<HTMLElement>('span.search-match, span.search-match-current'))) {
+      if (matchSpan.classList.length <= 2) {
+        matchSpan.replaceWith(...Array.from(matchSpan.childNodes))
+      }
+    }
     for (const shell of Array.from(clone.querySelectorAll<HTMLElement>('.cm-md-math, .cm-md-mermaid-ready'))) {
       shell.replaceWith(...Array.from(shell.childNodes))
     }
@@ -311,8 +316,15 @@ function renderGroup(kind: LineKind, lines: HTMLElement[], ownerDepth = -1): str
         element.removeAttribute('data-original-src')
       }
       element.classList.remove(...Array.from(element.classList).filter((name) => name.startsWith('cm-md-')))
+      element.classList.remove('search-match', 'search-match-current')
       element.removeAttribute('contenteditable')
-      for (const attribute of ['data-source-from', 'data-source-to', 'data-list-path', 'data-line', 'data-ct-row-height', 'data-ct-table-key', 'data-ct-col-count', 'data-ct-wired']) {
+      for (const attribute of [
+        'data-source-from', 'data-source-to', 'data-list-path', 'data-line',
+        'data-ct-row-height', 'data-ct-table-key', 'data-ct-col-count', 'data-ct-wired', 'data-ct-revealed',
+        'data-pair-id', 'data-pair-open', 'data-pair-close', 'data-orig-marker',
+        'data-hidden-pair', 'data-md-open', 'data-md-close', 'data-md-pad-left', 'data-md-pad-right',
+        'data-md-source', 'data-md-escape', 'data-src-from', 'data-src-to',
+      ]) {
         element.removeAttribute(attribute)
       }
     }

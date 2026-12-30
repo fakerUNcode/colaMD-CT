@@ -636,6 +636,92 @@ async function main() {
     check('引用块内 HTML 块渲染不含残留 >', qb.htmlTexts.length > 0 && !qb.htmlTexts[0].includes('>'), JSON.stringify(qb.htmlTexts))
     check('引用块内 Mermaid 图表正常渲染无重叠冲突', qb.mermaidCount === 1 && qb.mermaidReady === 1, JSON.stringify({ c: qb.mermaidCount, r: qb.mermaidReady }))
 
+    // v2.8.3 表格查找高亮全链路回归：远端懒解析编辑、原子相交高亮、链接 URL、进出单元格保留高亮、源码切换与导出净洁
+    const filler = Array.from({ length: 220 }, (_, i) => `填充段落 ${i} 内容保持长文档懒解析窗口。`).join('\n\n')
+    const LONG_TABLE_SEARCH_DOC = [
+      '顶部锚点行',
+      '',
+      filler,
+      '',
+      '| 项目 | 内容 |',
+      '| --- | --- |',
+      '| 原子公式 | $E=mc^2$ |',
+      '| 链接地址 | [说明](https://example.com/苹果) |',
+      '| HTML原子 | <span class="badge">苹果徽章</span> |',
+      '| 实体符号 | &amp; 结束 |',
+      '| 普通文字 | 苹果目标 |',
+      '',
+      '文末收尾',
+    ].join('\n')
+    await setDoc(LONG_TABLE_SEARCH_DOC)
+    await setCursor(0)
+    await sleep(150)
+    // 先在首行做一次编辑，直接触发此前 tr.docChanged 跳过 newlyParsed 表格的 bug
+    await evaluate(renderer, `${VIEW}.dispatch({ changes: { from: 0, to: 0, insert: '改' } })`)
+    await sleep(150)
+    await openPanel()
+    state = await query('苹果')
+    check('v2.8.3 长文档编辑首行后搜索远端表格：命中 3 处且全部高亮',
+      state.count === '1/3' && state.table,
+      `count=${state.count} table=${state.table} marks=${JSON.stringify(tableMarks(state))}`)
+    await evaluate(renderer, `(() => { const input = document.querySelector('.search-panel .search-input'); input.value = 'mc'; input.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await sleep(250)
+    const mathSearch = JSON.parse(await evaluate(renderer, `(() => JSON.stringify({
+      count: document.querySelector('.search-count')?.textContent ?? '',
+      mathMarked: document.querySelectorAll('.cm-md-table-widget .cm-md-math.search-match, .cm-md-table-widget .cm-md-math.search-match-current').length,
+    }))()`))
+    check('v2.8.3 表格内行内公式搜子串 mc 高亮', mathSearch.count === '1/1' && mathSearch.mathMarked === 1, JSON.stringify(mathSearch))
+    await evaluate(renderer, `(() => { const input = document.querySelector('.search-panel .search-input'); input.value = 'amp;'; input.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await sleep(250)
+    const entSearch = JSON.parse(await evaluate(renderer, `(() => JSON.stringify({
+      count: document.querySelector('.search-count')?.textContent ?? '',
+      entMarked: document.querySelectorAll('.cm-md-table-widget .search-match, .cm-md-table-widget .search-match-current').length,
+    }))()`))
+    check('v2.8.3 表格内 HTML 实体 &amp; 搜 amp; 高亮', entSearch.count === '1/1' && entSearch.entMarked === 1, JSON.stringify(entSearch))
+    await evaluate(renderer, `(() => { const input = document.querySelector('.search-panel .search-input'); input.value = '苹果'; input.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await sleep(250)
+    // 检查链接地址高亮、HTML 原子高亮、以及点击进出普通文字格后高亮不丢
+    const tblDetail = JSON.parse(await evaluate(renderer, `(() => {
+      const tbl = document.querySelector('.cm-md-table-widget')
+      const rows = [...tbl.querySelectorAll('tbody tr')]
+      const linkMarked = rows[1]?.querySelector('a.search-match, a.search-match-current') ? true : false
+      const htmlMarked = rows[2]?.querySelector('.cm-md-html-inline.search-match, .cm-md-html-inline.search-match-current') ? true : false
+      const plainMarked = rows[4]?.querySelector('.search-match, .search-match-current') ? true : false
+      return JSON.stringify({ linkMarked, htmlMarked, plainMarked })
+    })()`))
+    check('v2.8.3 表格内隐藏链接 URL、HTML 原子与普通文字均高亮',
+      tblDetail.linkMarked && tblDetail.htmlMarked && tblDetail.plainMarked,
+      JSON.stringify(tblDetail))
+    // 导出 HTML 不得泄漏 .search-match / .cm-md-marker
+    const exportedClean = await evaluate(renderer, `window.__colamdExportDocumentHTML()`)
+    check('v2.8.3 查找态导出 HTML 表格不含 search-match 或 cm-md-marker',
+      !exportedClean.includes('search-match') && !exportedClean.includes('cm-md-marker') && !exportedClean.includes('data-hidden-pair'),
+      exportedClean.slice(0, 300))
+    // 点击进入普通文字格再失焦：高亮仍然保留
+    await evaluate(renderer, `(() => {
+      const td = document.querySelectorAll('.cm-md-table-widget tbody tr')[4].children[1]
+      const r = td.getBoundingClientRect()
+      td.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: r.left + 8, clientY: r.top + 8 }))
+      return true
+    })()`)
+    await sleep(200)
+    await evaluate(renderer, `document.querySelector('#editor .cm-md-cell-editing')?.blur()`)
+    await sleep(200)
+    const afterClickMark = await evaluate(renderer, `document.querySelectorAll('.cm-md-table-widget tbody tr')[4].children[1].querySelectorAll('.search-match, .search-match-current').length`)
+    check('v2.8.3 搜索开启时点击表格格进出不丢失高亮', afterClickMark >= 1, `marks=${afterClickMark}`)
+    // 切换源码再切回渲染：搜索面板保持同步且表格高亮恢复
+    await evaluate(renderer, `document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true, cancelable: true }))`)
+    await sleep(250)
+    await evaluate(renderer, `document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true, cancelable: true }))`)
+    await sleep(400)
+    const afterToggle = JSON.parse(await evaluate(renderer, `(() => JSON.stringify({
+      count: document.querySelector('.search-count')?.textContent ?? '',
+      marks: document.querySelectorAll('.cm-md-table-widget .search-match, .cm-md-table-widget .search-match-current').length,
+    }))()`))
+    check('v2.8.3 源码与渲染双向切换后搜索高亮自动恢复', afterToggle.count === '1/3' && afterToggle.marks >= 3, JSON.stringify(afterToggle))
+    await evaluate(renderer, `document.querySelector('.search-panel .search-close')?.click()`)
+    await sleep(150)
+
     const errors = JSON.parse(await evaluate(renderer, `JSON.stringify(window.__verifyErrors)`))
     check('整轮运行没有渲染进程报错', errors.length === 0, JSON.stringify(errors))
 

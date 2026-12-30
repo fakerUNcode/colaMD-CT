@@ -11,6 +11,7 @@
 //   finally { app.stop() }
 import { spawn } from 'node:child_process'
 import { writeFileSync, mkdirSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { assertBuildFresh } from './build-freshness.mjs'
 import { stopVerifyApp, verifyWorkdir, VERIFY_ROOT } from './verify-workdir.mjs'
@@ -37,6 +38,18 @@ export function reporter(title) {
       if (failed) process.exitCode = 1
     },
   }
+}
+
+async function allocateFreePort() {
+  return await new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      server.close((err) => (err ? reject(err) : resolve(port)))
+    })
+  })
 }
 
 async function waitTarget(port) {
@@ -109,7 +122,7 @@ export async function launchApp(name, options = {}) {
     writeFileSync(join(udd, 'settings.json'), JSON.stringify(options.settings, null, 2), 'utf8')
   }
   const fileArgs = options.noDoc ? [] : [join(WORK, 'doc.md')]
-  const port = 9800 + Math.floor(Math.random() * 90)
+  const port = await allocateFreePort()
   const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'node_modules', 'electron', 'cli.js'), 'scripts/offscreen-window.cjs',
     ...fileArgs, `--user-data-dir=${udd}`, `--remote-debugging-port=${port}`
   ], { cwd: join(import.meta.dirname, '..'), stdio: 'ignore', detached: true })

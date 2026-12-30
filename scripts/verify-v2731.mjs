@@ -173,9 +173,9 @@ try {
     JSON.stringify(outlineState[2]))
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 三、Bug 8：表格内加粗等格式点击后 Markdown 原文暂时显形
+  // 三、Bug 8：表格内加粗等格式按光标短语显形 Markdown 原文（v2.8.3 统一与正文一致）
   // ═══════════════════════════════════════════════════════════════════════════
-  console.log('三、表格单元格点击显形 Markdown 原文')
+  console.log('三、表格单元格点击按短语显形 Markdown 原文')
   const tableDoc = [
     '| 语法 | 混合公式与链接 |',
     '| --- | --- |',
@@ -187,8 +187,8 @@ try {
   await select(tableDoc.length)
   await sleep(500)
 
-  const cell0Pt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0]`)
-  await click(cell0Pt.x, cell0Pt.y)
+  const cell0StrongPt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[0].querySelector('strong')`)
+  await click(cell0StrongPt.x, cell0StrongPt.y)
   await sleep(250)
 
   const revealed0 = JSON.parse(await ev(`(() => {
@@ -203,17 +203,17 @@ try {
       hasEm: !!td.querySelector('em'),
     });
   })()`))
-  report.check('点击含 **加粗**和*斜体* 的格子后，Markdown 标记暂时显形并保留格式样式',
+  report.check('点击 **加粗** 短语后，仅该短语的 ** 标记显形，同一格的 *斜体* 保持干净渲染',
     revealed0.revealed === '1'
-    && revealed0.text === '**加粗**和*斜体*'
-    && revealed0.markers.join('|') === '**|**|*|*'
+    && revealed0.text === '**加粗**和斜体'
+    && revealed0.markers.join('|') === '**|**'
     && revealed0.hasStrong
     && revealed0.hasEm,
     JSON.stringify(revealed0))
 
-  // 未改动直接点另一格（第 1 格 → 第 2 格），第 1 格恢复干净渲染、源码不动
-  const cell1Pt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[1]`)
-  await click(cell1Pt.x, cell1Pt.y)
+  // 未改动直接点另一格公式 $x^2$：第 1 格恢复干净渲染、源码不动；第 2 格仅显形公式 $x^2$
+  const cell1MathPt = await center(`document.querySelectorAll('.cm-md-table-widget tbody tr')[0].children[1].querySelector('.cm-md-math')`)
+  await click(cell1MathPt.x, cell1MathPt.y)
   await sleep(300)
 
   const afterLeave0 = JSON.parse(await ev(`(() => {
@@ -230,12 +230,9 @@ try {
   report.check('未修改点走后，第 1 格显形标记收起恢复干净渲染，源码字节不变',
     afterLeave0.td0Markers === 0 && afterLeave0.td0Text === '加粗和斜体' && (await doc()) === tableDoc,
     JSON.stringify(afterLeave0))
-  report.check('第 2 格点击后同时显形 `代码`、$x^2$ 与 [链接](https://a.b) 的完整标记',
-    afterLeave0.td1Text === '`代码` 与 $x^2$ 与 [链接](https://a.b)'
-    && afterLeave0.td1Markers.includes('`')
-    && afterLeave0.td1Markers.includes('$')
-    && afterLeave0.td1Markers.includes('[')
-    && afterLeave0.td1Markers.includes('](https://a.b)'),
+  report.check('点击第 2 格公式后仅显形 $x^2$ 的标记，其他代码与链接保持干净渲染',
+    afterLeave0.td1Text === '代码 与 $x^2$ 与 链接'
+    && afterLeave0.td1Markers.join('|') === '$|$',
     JSON.stringify(afterLeave0))
 
   // 在显形状态下直接把公式里的 $x^2$ 改为 $x^3$ 并点走结算
